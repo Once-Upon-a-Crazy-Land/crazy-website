@@ -38,7 +38,10 @@ test("the book and authenticated editor are the only pages served", async (t) =>
     assert.equal(reader.status, 200);
     assert.match(reader.headers.get("content-security-policy"), /img-src [^;]*blob:/);
     assert.match(reader.headers.get("content-security-policy"), /script-src 'self' 'unsafe-inline'(?:;|$)/);
-    assert.match(await reader.text(), /<title>Crazyland · Book preview<\/title>/);
+    const markup = await reader.text();
+    assert.match(markup, /<title>Crazyland · Book preview<\/title>/);
+    assert.match(markup, /class="page mobile-page" hidden/);
+    assert.doesNotMatch(markup, /data-mobile-turn|class="mobile-reader"|class="mobile-bookmarks"/);
 
     const assets = [
       "arrow1.png", "arrow2.png", "arrow3.png", "BATMOS.TTF", "book-data.js", "cover.png",
