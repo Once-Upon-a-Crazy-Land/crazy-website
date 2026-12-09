@@ -11,6 +11,7 @@ const helmet = require("helmet");
 dotenv.config();
 
 const app = express();
+const bookDir = path.join(__dirname, "book");
 const port = Number.parseInt(process.env.PORT || "3000", 10);
 const storageDir = process.env.STORAGE_DIR || "";
 const dataDir = process.env.DATA_DIR || (storageDir ? path.join(storageDir, "data") : path.join(__dirname, "data"));
@@ -107,7 +108,7 @@ app.use(
         defaultSrc: ["'self'"],
         scriptSrc: ["'self'", "'unsafe-inline'"],
         styleSrc: ["'self'", "'unsafe-inline'"],
-        imgSrc: ["'self'", "data:", "https://cdn.discordapp.com"],
+        imgSrc: ["'self'", "data:", "blob:", "https://cdn.discordapp.com"],
         connectSrc: ["'self'"],
         objectSrc: ["'none'"],
         frameAncestors: ["'none'"],
@@ -166,8 +167,6 @@ app.use((req, res, next) => {
 
   next();
 });
-app.use(express.static(path.join(__dirname)));
-app.use("/uploads", express.static(uploadsDir));
 
 const upload = multer({
   storage: multer.diskStorage({
@@ -755,6 +754,18 @@ app.post("/logout", (req, res) => {
     res.redirect("/");
   });
 });
+
+app.use("/book-assets", express.static(path.join(bookDir, "assets"), { index: false, redirect: false }));
+app.get("/", (req, res) => res.sendFile(path.join(bookDir, "book-turn.html")));
+app.get("/admin", ensureConfigured, requireAdmin, (req, res) => {
+  res.set("Cache-Control", "no-store").sendFile(path.join(bookDir, "admin.html"));
+});
+app.get("/admin/book-editor.js", ensureConfigured, requireAdmin, (req, res) => {
+  res.set("Cache-Control", "no-store").sendFile(path.join(bookDir, "admin.js"));
+});
+
+// End the book-only routing table before the archived website routes below.
+app.use((req, res) => res.sendStatus(404));
 
 app.get("/api/me", (req, res) => {
   res.json({
@@ -3850,6 +3861,10 @@ app.use((error, req, res, next) => {
   next(error);
 });
 
-app.listen(port, () => {
-  console.log(`Crazyland server running on http://localhost:${port}`);
-});
+if (require.main === module) {
+  app.listen(port, () => {
+    console.log(`Crazyland server running on http://localhost:${port}`);
+  });
+}
+
+module.exports = app;

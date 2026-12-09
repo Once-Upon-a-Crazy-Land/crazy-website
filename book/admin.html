@@ -1,0 +1,371 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Crazyland · Book editor</title>
+  <link rel="stylesheet" href="/book-assets/page-content.css">
+  <script src="/book-assets/book-data.js" defer></script>
+  <script src="/admin/book-editor.js" defer></script>
+  <style>
+    :root {
+      color-scheme: dark;
+      --chrome: #353535;
+      --panel: #3e3e3e;
+      --toolbar: #484848;
+      --workspace: #2b2b2b;
+      --field: #505050;
+      --hover: #616161;
+      --divider: #2c2c2c;
+      --border: #696969;
+      --text: #e4e4e4;
+      --muted: #bcbcbc;
+      --selection: #526179;
+      --selection-edge: #8797b0;
+      --focus: #a7bce0;
+      --control-height: 30px;
+      --panel-padding: 10px;
+    }
+
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--chrome); color: var(--text); font: 13px/1.35 "Segoe UI", system-ui, sans-serif; }
+    button, input, select, textarea { font: inherit; color: inherit; }
+    :where(button:not(.page-bookmark), .button, select, input:not([type="range"], [type="checkbox"])) {
+      min-height: var(--control-height);
+    }
+    :where(button:not(.page-bookmark), .button) {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: var(--control-height);
+      padding: 3px 9px;
+      border: 1px solid var(--border);
+      border-radius: 2px;
+      background: var(--field);
+      color: var(--text);
+      cursor: pointer;
+      text-decoration: none;
+    }
+    :where(button:not(.page-bookmark), .button):hover:not(:disabled) { background: var(--hover); }
+    button:disabled { opacity: .46; cursor: default; }
+    :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+    .primary { background: var(--toolbar); }
+
+    header, main { width: min(1510px, calc(100% - 20px)); margin-inline: auto; }
+    header {
+      display: flex;
+      gap: 12px;
+      justify-content: space-between;
+      align-items: center;
+      padding-block: 6px;
+      border-bottom: 1px solid var(--divider);
+    }
+    h1 { margin: 0; font-size: 15px; font-weight: 600; }
+    h2 {
+      margin: 0 calc(-1 * var(--panel-padding)) 8px;
+      padding: 5px var(--panel-padding);
+      border-bottom: 1px solid var(--divider);
+      background: var(--toolbar);
+      font-size: 13px;
+      font-weight: 600;
+    }
+    .panel > h2:first-child, .inspector > .group:first-child > h2 { margin-top: calc(-1 * var(--panel-padding)); }
+    .layout {
+      display: grid;
+      grid-template-columns: minmax(185px, .75fr) minmax(300px, 2fr) minmax(235px, 1fr);
+      gap: 7px;
+      align-items: start;
+      padding-block: 7px 14px;
+    }
+    .panel, .workspace { min-width: 0; border: 1px solid var(--divider); border-radius: 2px; }
+    .panel { padding: var(--panel-padding); background: var(--panel); }
+    .group + .group { margin-top: 12px; }
+    .form { display: grid; gap: 8px; }
+    label { display: grid; gap: 3px; }
+    input:not([type="color"], [type="range"], [type="checkbox"], [type="file"]), select, textarea {
+      width: 100%;
+      padding: 4px 7px;
+      border: 1px solid var(--border);
+      border-radius: 2px;
+      background: var(--field);
+    }
+    input[type="range"] { width: 100%; margin: 0; accent-color: var(--selection-edge); }
+    textarea { min-height: 66px; resize: vertical; }
+    textarea::placeholder { color: var(--muted); }
+    [hidden] { display: none !important; }
+    .controls { display: flex; gap: 4px; flex-wrap: wrap; align-items: center; }
+    .controls button { white-space: nowrap; }
+    .frame-status { color: var(--muted); min-height: 1.35em; margin: 9px 0 0; }
+    .workspace { background: var(--workspace); overflow: hidden; }
+    .layout[data-enlarged] { grid-template-columns: minmax(0, 1fr); }
+    .layout[data-enlarged] > .panel { display: none; }
+    .layout[data-enlarged] .editor-spread { width: min(100%, 1280px, 120svh); }
+    .touch-toggle { display: flex; align-items: center; gap: 5px; min-height: var(--control-height); padding-inline: 5px; }
+    .touch-toggle input { width: 15px; height: 15px; margin: 0; accent-color: var(--selection-edge); }
+    .page-stage, .bookmark-preview .bookmark-symbol { -webkit-touch-callout: none; }
+    .tools { background: var(--toolbar); border-bottom: 1px solid var(--divider); padding: 5px; }
+    :is(.tools, .bookmark-tools) button[aria-pressed="true"] { background: var(--selection); border-color: var(--selection-edge); }
+    .ink-options { display: flex; gap: 8px; align-items: center; margin-inline-start: auto; }
+    .ink-options label { display: flex; align-items: center; gap: 5px; }
+    .ink-options input[type="color"] { width: 28px; min-height: 25px; border: 0; padding: 0; background: transparent; }
+    .ink-options input[type="range"] { width: min(70px, 17vw); }
+    .stage-wrap { display: grid; place-items: center; padding: clamp(17px, 3.3vw, 42px); }
+    .editor-spread {
+      isolation: isolate;
+      position: relative;
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      width: min(100%, 920px, 94svh);
+    }
+    .page-stage {
+      position: relative;
+      grid-row: 1;
+      min-width: 0;
+      aspect-ratio: var(--page-ratio);
+      container-type: inline-size;
+      isolation: isolate;
+      touch-action: none;
+      user-select: none;
+    }
+    .page-stage.page-left { grid-column: 1; }
+    .page-stage.page-right { grid-column: 2; }
+    .page-stage[data-tool="select"] { touch-action: pan-y; }
+    .page-stage[data-tool="pen"], .page-stage[data-tool="eraser"] { cursor: crosshair; }
+    .page-stage > canvas, .marks, .spread-stitches, .spread-arrows {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+    }
+
+    .sheet-order summary { cursor: pointer; }
+    .sheet-order .controls { margin-top: 6px; }
+    .layers-panel { margin-top: 12px; }
+    #layer-picker { min-height: 6em; padding: 2px; }
+    #layer-picker option { padding: 3px 5px; }
+    #layer-picker option:checked { background: linear-gradient(var(--selection), var(--selection)); color: var(--text); }
+    .page-stage .page-artwork { z-index: 2; }
+    .page-stage[data-tool="select"] .editor-image { cursor: grab; pointer-events: auto; touch-action: none; }
+    .editor-image[data-selected="true"] { outline: 2px solid var(--focus); }
+    .image-resize {
+      display: none;
+      position: absolute;
+      right: -9px;
+      bottom: -9px;
+      width: 18px;
+      height: 18px;
+      border: 2px solid var(--focus);
+      border-radius: 2px;
+      background: var(--selection);
+      cursor: nwse-resize;
+    }
+    .page-stage[data-tool="select"] .editor-image[data-selected="true"] .image-resize { display: block; }
+    .page-stage .page-art { z-index: 1; pointer-events: none; }
+    .spread-stitches, .spread-arrows, .page-stage > canvas { z-index: 2; }
+    .spread-stitches { overflow: hidden; }
+    .editor-spread .turn { pointer-events: none; }
+    .marks { z-index: 3; }
+    .page-stage .lasso-outline { z-index: 4; }
+    .page-stage .page-bookmark { touch-action: none; cursor: grab; }
+    .lasso-outline { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+    .page-stage[data-tool="lasso"], .bookmark-preview[data-tool="lasso"] .bookmark-symbol { cursor: crosshair; }
+    .page-stage[data-tool="lasso"] :is(.page-bookmark, .paper-text) { pointer-events: none; }
+    .bookmark-tools { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    .page-stage .page-bookmark[aria-pressed="true"] { outline: 2px solid var(--focus); outline-offset: 2px; }
+    #bookmark-fields { container-type: inline-size; }
+    .bookmark-preview {
+      --preview-base: min(236px, 62.5cqw);
+      --preview-length: calc(var(--preview-base) * var(--bookmark-length, 1));
+      --preview-thickness: calc(var(--preview-base) * 23 / 50);
+      position: relative;
+      justify-self: center;
+      width: var(--preview-length);
+      height: var(--preview-thickness);
+    }
+    .bookmark-preview[data-edge="top"] { --preview-angle: -90deg; }
+    .bookmark-preview[data-edge="bottom"] { --preview-angle: 90deg; }
+    .bookmark-preview:where([data-edge="top"], [data-edge="bottom"]) {
+      --preview-base: min(236px, calc(100cqw * 50 / 23));
+      width: var(--preview-thickness);
+      height: var(--preview-length);
+    }
+    .bookmark-preview-art { position: absolute; inset: 0; isolation: isolate; }
+    .bookmark-preview:where([data-edge="top"], [data-edge="bottom"]) .bookmark-preview-art {
+      inset: 50% auto auto 50%;
+      width: var(--preview-length);
+      height: var(--preview-thickness);
+      transform: translate(-50%, -50%) rotate(var(--preview-angle));
+    }
+    .bookmark-preview .bookmark-symbol { pointer-events: auto; cursor: crosshair; touch-action: none; }
+    .bookmark-drawing-title { margin: 0; font-size: inherit; font-weight: 600; }
+    .bookmark-setting { display: flex; justify-content: space-between; gap: 8px; }
+    .bookmark-setting [aria-hidden="true"] { color: var(--muted); font-variant-numeric: tabular-nums; }
+    .page-stage .paper-text { pointer-events: auto; cursor: grab; touch-action: none; }
+    .page-stage[data-tool="pen"] .paper-text, .page-stage[data-tool="eraser"] .paper-text { pointer-events: none; }
+    @media (max-width: 900px) {
+      .layout { grid-template-columns: minmax(150px, .7fr) minmax(0, 1.5fr); }
+      .inspector { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1fr; gap: 12px 20px; }
+      .inspector .group + .group { margin-top: 0; }
+      .inspector h2 { margin-inline: 0; border: 1px solid var(--divider); }
+      .inspector > .group:first-child > h2 { margin-top: 0; }
+    }
+    @media (max-width: 580px) {
+      .layout, .inspector { grid-template-columns: minmax(0, 1fr); }
+    }
+    @media (pointer: coarse) {
+      :root { --control-height: 38px; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Book editor</h1>
+    <div class="controls">
+      <a class="button primary" id="open-book" href="/">View book</a>
+      <form method="post" action="/logout"><button type="submit">Log out</button></form>
+    </div>
+  </header>
+  <main class="layout">
+    <section class="panel" aria-labelledby="pages-title">
+      <h2 id="pages-title">Sheets</h2>
+      <div class="form">
+        <label>Choose a spread<select id="page-picker"></select></label>
+        <div class="controls">
+          <button type="button" id="add-page">Add sheet</button>
+          <button type="button" id="spread-previous" aria-label="Previous spread" title="Previous spread">↑</button>
+          <button type="button" id="spread-next" aria-label="Next spread" title="Next spread">↓</button>
+        </div>
+        <label>Sheet name<input id="page-name" maxlength="70"></label>
+        <label>Paper for both sides
+          <select id="paper">
+            <option value="original">Rounded parchment</option>
+            <option value="torn">Torn parchment</option>
+          </select>
+        </label>
+        <details class="sheet-order">
+          <summary>Reorder sheet</summary>
+          <div class="controls">
+            <button type="button" id="page-up" aria-label="Move sheet earlier">Move earlier</button>
+            <button type="button" id="page-down" aria-label="Move sheet later">Move later</button>
+          </div>
+        </details>
+      </div>
+      <p class="frame-status" id="save-status" role="status">Edits are saved in this browser.</p>
+      <section class="layers-panel" aria-labelledby="layers-title">
+        <h2 id="layers-title">Page layers</h2>
+        <div class="form">
+          <div class="controls">
+            <button type="button" id="add-image">Add image</button>
+            <button type="button" id="add-layer">Add ink layer</button>
+            <input id="image-file" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/avif" multiple hidden>
+          </div>
+          <label>Layer<select id="layer-picker" size="4"></select></label>
+          <label>Layer name<input id="layer-name" maxlength="70"></label>
+          <div class="controls">
+            <button type="button" id="layer-up" aria-label="Move layer forward" title="Move layer forward">↑</button>
+            <button type="button" id="layer-down" aria-label="Move layer backward" title="Move layer backward">↓</button>
+            <button type="button" id="layer-visibility">Hide layer</button>
+            <button type="button" id="remove-layer">Remove layer</button>
+          </div>
+          <label id="image-settings" hidden>
+            <span class="bookmark-setting">Image zoom <span id="image-zoom-value" aria-hidden="true"></span></span>
+            <input id="image-zoom" type="range" min="10" max="300" step="1" value="100">
+          </label>
+        </div>
+      </section>
+    </section>
+
+    <section class="workspace" aria-label="Spread workspace">
+      <div class="tools controls" aria-label="Drawing tools">
+        <button type="button" data-tool="select" aria-pressed="true" aria-keyshortcuts="V" title="Select (V)">Select</button>
+        <button type="button" data-tool="pen" aria-pressed="false" aria-keyshortcuts="B" title="Pen (B)">Pen</button>
+        <button type="button" data-tool="eraser" aria-pressed="false" aria-keyshortcuts="E" title="Eraser (E)">Eraser</button>
+        <button type="button" data-tool="lasso" aria-pressed="false" aria-keyshortcuts="L" title="Circle ink to select it, then drag to move (L)">Lasso</button>
+        <div class="ink-options">
+          <label>Ink <input type="color" id="ink-color" value="#40291c"></label>
+          <label>Width <input type="range" id="ink-width" min="2" max="40" value="8"></label>
+        </div>
+        <label class="touch-toggle"><input type="checkbox" id="ignore-touch">Ignore touch on canvas</label>
+        <button type="button" id="enlarge-page" aria-pressed="false">Enlarge spread</button>
+      </div>
+      <div class="stage-wrap">
+        <div class="editor-spread" aria-label="Open book spread">
+          <div class="page-stage page-left" data-tool="select" tabindex="-1">
+            <img class="page-art" alt="" draggable="false">
+            <div class="spread-stitches" aria-hidden="true"><img class="page-stitches" src="/book-assets/stitches.png" alt="" draggable="false"></div>
+            <div class="page-artwork" aria-label="Left page layers"></div>
+            <div class="spread-arrows" aria-hidden="true"></div>
+            <div class="marks"></div>
+            <canvas class="lasso-outline" aria-hidden="true" hidden></canvas>
+          </div>
+          <div class="page-stage page-right" data-tool="select" tabindex="-1">
+            <img class="page-art" alt="" draggable="false">
+            <div class="spread-stitches" aria-hidden="true"><img class="page-stitches" src="/book-assets/stitches.png" alt="" draggable="false"></div>
+            <div class="page-artwork" aria-label="Right page layers"></div>
+            <div class="spread-arrows" aria-hidden="true"></div>
+            <div class="marks"></div>
+            <canvas class="lasso-outline" aria-hidden="true" hidden></canvas>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <aside class="panel inspector" aria-label="Page content">
+      <section class="group" id="left-text-controls" aria-labelledby="left-text-title">
+        <h2 id="left-text-title">Left page text</h2>
+        <div class="form">
+          <label>Page text<textarea data-text="value" maxlength="2500" placeholder="Write on this page"></textarea></label>
+          <label>Text size<input data-text="size" type="range" min="14" max="60" value="30"></label>
+          <label>Text horizontal position<input data-text="x" type="range" min="5" max="25" value="13"></label>
+          <label>Text vertical position<input data-text="y" type="range" min="5" max="85" value="15"></label>
+        </div>
+      </section>
+      <section class="group" id="right-text-controls" aria-labelledby="right-text-title">
+        <h2 id="right-text-title">Right page text</h2>
+        <div class="form">
+          <label>Page text<textarea data-text="value" maxlength="2500" placeholder="Write on this page"></textarea></label>
+          <label>Text size<input data-text="size" type="range" min="14" max="60" value="30"></label>
+          <label>Text horizontal position<input data-text="x" type="range" min="5" max="25" value="13"></label>
+          <label>Text vertical position<input data-text="y" type="range" min="5" max="85" value="15"></label>
+        </div>
+      </section>
+      <section class="group" aria-labelledby="bookmarks-title">
+        <h2 id="bookmarks-title">Bookmarks</h2>
+        <div class="form">
+          <button type="button" id="add-bookmark">Add bookmark</button>
+          <div id="bookmark-fields" class="form" hidden>
+            <label>Choose a bookmark<select id="bookmark-picker"></select></label>
+            <label>Bookmark color
+              <select id="bookmark-color">
+                <option value="pink">Pink</option><option value="blue">Blue</option>
+                <option value="green">Green</option><option value="yellow">Yellow</option>
+              </select>
+            </label>
+            <div class="bookmark-tools">
+              <p class="bookmark-drawing-title" id="bookmark-drawing-title">Draw a symbol</p>
+              <button type="button" id="bookmark-lasso" aria-pressed="false" aria-label="Bookmark lasso" title="Circle ink to select it, then drag to move (L)">Lasso</button>
+            </div>
+            <div class="bookmark-preview" id="bookmark-preview">
+              <div class="bookmark-art bookmark-preview-art" id="bookmark-art">
+                <canvas class="bookmark-symbol" id="bookmark-ink" tabindex="0" aria-labelledby="bookmark-drawing-title"></canvas>
+                <canvas class="lasso-outline" id="bookmark-lasso-outline" aria-hidden="true" hidden></canvas>
+              </div>
+            </div>
+            <label>
+              <span class="bookmark-setting">Bookmark length <span id="bookmark-length-value" aria-hidden="true"></span></span>
+              <input id="bookmark-length" type="range" min="60" max="160" step="5" value="100">
+            </label>
+            <label>
+              <span class="bookmark-setting">Stick out <span id="bookmark-protrusion-value" aria-hidden="true"></span></span>
+              <input id="bookmark-protrusion" type="range" min="0" max="80" value="24">
+            </label>
+            <label>Bookmark position<input id="bookmark-position" type="range" min="10" max="90"></label>
+            <button type="button" id="remove-bookmark">Remove bookmark</button>
+          </div>
+        </div>
+      </section>
+    </aside>
+  </main>
+</body>
+</html>
