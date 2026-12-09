@@ -1,5 +1,5 @@
 'use strict';
-const book = BookData.load();
+let book;
 const byId = id => document.getElementById(id);
 const pagePicker = byId('page-picker');
 const previousSpread = byId('spread-previous');
@@ -34,10 +34,18 @@ const selectedLayers = new WeakMap();
 const layerHistory = new WeakMap();
 let zoomStart;
 const status = byId('save-status');
+const layout = document.querySelector('.layout');
+const retrySave = document.createElement('button');
+retrySave.type = 'button';
+retrySave.textContent = 'Retry';
+retrySave.hidden = true;
+byId('open-book').after(retrySave);
+layout.inert = true;
+status.textContent = 'Loading the shared book…';
 const requested = new URLSearchParams(location.search);
 const editableSheets = () => [book.endpapers.first, ...book.sheets, book.endpapers.last];
 const redoStrokes = new WeakMap();
-let sheetId = editableSheets().find(sheet => sheet.id === requested.get('page'))?.id || book.sheets[0].id;
+let sheetId;
 let side = requested.get('side') === 'back' ? 'back' : 'front';
 let bookmarkId = '';
 let tool = 'select';
@@ -55,14 +63,85 @@ const page = () => sheet()[side];
 const bookmark = () => page().bookmarks.find(item => item.id === bookmarkId);
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 
-function save(message = 'Saved in this browser.') {
+let sharedRevision = null;
+let queuedSave;
+let saveAttempt;
+let saveTimer;
+let saving = false;
+let saveConflict = false;
+
+function rememberDraft() {
   try {
-    BookData.save(book);
-    status.textContent = message;
-    return true;
+    if (!queuedSave) {
+      localStorage.removeItem(BookData.draftKey);
+      return;
+    }
+    localStorage.setItem(BookData.draftKey, JSON.stringify({
+      revision: sharedRevision,
+      attemptId: saveAttempt?.updateId,
+      book: JSON.parse(queuedSave.snapshot)
+    }));
   } catch {
-    status.textContent = 'Could not save. This browser may be out of storage.';
-    return false;
+    // The pending version remains available in this tab.
+  }
+}
+
+function readDraft() {
+  try {
+    return JSON.parse(localStorage.getItem(BookData.draftKey));
+  } catch {
+    return null;
+  }
+}
+
+function save(message = 'Saved for all visitors.') {
+  queuedSave = { snapshot: JSON.stringify(book), message };
+  rememberDraft();
+  if (!saveConflict) {
+    status.textContent = 'Saving changes…';
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(publishChanges, 300);
+  }
+}
+
+async function publishChanges() {
+  if (!queuedSave || saving || saveConflict) return;
+  saving = true;
+  retrySave.hidden = true;
+  saveAttempt ??= { revision: sharedRevision, updateId: crypto.randomUUID(), pending: queuedSave };
+  const { revision, updateId, pending } = saveAttempt;
+  rememberDraft();
+
+  try {
+    const body = '{"revision":' + JSON.stringify(revision) +
+      ',"updateId":' + JSON.stringify(updateId) + ',"book":' + pending.snapshot + '}';
+    const result = await BookData.saveBook(body);
+    sharedRevision = result.revision;
+    saveAttempt = undefined;
+    if (queuedSave === pending) {
+      queuedSave = undefined;
+      status.textContent = pending.message;
+    }
+    rememberDraft();
+    try {
+      localStorage.setItem(BookData.publishedKey, sharedRevision);
+    } catch {
+      // Visitors still load from the server on each visit.
+    }
+  } catch (error) {
+    if (error.status === 409) {
+      saveConflict = true;
+      status.textContent = 'A newer book was saved in another editor. Your unsaved copy is kept in this browser.';
+    } else {
+      if (error.status === 400 || error.status === 413) saveAttempt = undefined;
+      status.textContent = error.status === 401 || error.status === 403
+        ? 'Sign in again in another tab, then retry saving here.'
+        : 'Changes are waiting to be saved. Retry when you’re ready.';
+      retrySave.hidden = false;
+    }
+  } finally {
+    saving = false;
+    if (queuedSave && !saveConflict && retrySave.hidden) publishChanges();
   }
 }
 
@@ -230,17 +309,12 @@ function updateLayerViews(content) {
 }
 
 function commitLayers(content, before, message) {
-  if (!save(message)) {
-    restoreLayers(content, before);
-    updateLayerViews(content);
-    return;
-  }
+  save(message);
   const history = layerHistory.get(content) ?? { undo: [], redo: [] };
   history.undo.push({ before, after: layerSnapshot(content) });
   if (history.undo.length > 50) history.undo.shift();
   history.redo.length = 0;
   layerHistory.set(content, history);
-  return true;
 }
 
 function editLayers(change, message) {
@@ -262,13 +336,8 @@ function changeLayerHistory(redo) {
   clearLasso();
   restoreLayers(content, redo ? change.after : change.before);
   updateLayerViews(content);
-  if (save(redo ? 'Layer change redone.' : 'Layer change undone.')) {
-    history[redo ? 'undo' : 'redo'].push(change);
-  } else {
-    restoreLayers(content, redo ? change.before : change.after);
-    updateLayerViews(content);
-    history[redo ? 'redo' : 'undo'].push(change);
-  }
+  history[redo ? 'undo' : 'redo'].push(change);
+  save(redo ? 'Layer change redone.' : 'Layer change undone.');
 }
 
 function renderArtwork(view) {
@@ -286,7 +355,7 @@ function renderArtwork(view) {
     } else if (layer.type === 'text') {
       mark = editorTextMark(content.text);
     } else if (layer.type === 'image') {
-      mark = BookData.imageMark(layer);
+      mark = BookData.imageMark(layer, true);
       mark.classList.add('editor-image');
       const handle = document.createElement('span');
       handle.className = 'image-resize';
@@ -369,15 +438,16 @@ async function importImages(files, content) {
           if (contentFor(view) === content) pendingArtwork.add(view);
         }
       }
-      if (!commitLayers(content, before, 'Image added.')) failed++;
-      else added++;
+      commitLayers(content, before, 'Image added.');
+      added++;
     } catch {
       failed++;
     }
   }
+  if (saveConflict) return;
   status.textContent = failed
     ? (added ? added + ' added. ' : '') + 'Some images could not be saved. Use supported images up to 32 MB each.'
-    : (added === 1 ? 'Image added.' : added + ' images added.');
+    : (queuedSave ? 'Saving changes…' : (added === 1 ? 'Image added.' : added + ' images added.'));
 }
 
 function renderSpread() {
@@ -944,7 +1014,7 @@ bookmarkLasso.addEventListener('click', () => setTool(tool === 'lasso' ? 'pen' :
 
 const toolShortcut = { v: 'select', b: 'pen', e: 'eraser', l: 'lasso' };
 document.addEventListener('keydown', event => {
-  if (event.defaultPrevented || event.isComposing || event.altKey) return;
+  if (!book || event.defaultPrevented || event.isComposing || event.altKey) return;
   if (event.key === 'Escape' && lassoSelection) {
     clearLasso();
     status.textContent = 'Selection cleared.';
@@ -1121,5 +1191,39 @@ enlargePage.addEventListener('click', () => {
 
 for (const view of views) bindPageStage(view);
 bindLasso(bookmarkCanvas, byId('bookmark-lasso-outline'));
-renderPage();
-new ResizeObserver(renderMarks).observe(views[0].stage);
+
+async function openSharedEditor() {
+  retrySave.hidden = true;
+  let saved;
+  try {
+    saved = await BookData.fetchBook(true);
+  } catch {
+    status.textContent = 'Could not load the shared book.';
+    retrySave.hidden = false;
+    return;
+  }
+  sharedRevision = saved.revision;
+  const draft = readDraft();
+  const resume = draft?.book && (draft.revision === sharedRevision || draft.attemptId === sharedRevision);
+  book = (resume ? draft.book : saved.book) ?? BookData.newBook();
+  sheetId = editableSheets().find(sheet => sheet.id === requested.get('page'))?.id || book.sheets[0].id;
+  renderPage();
+  new ResizeObserver(renderMarks).observe(views[0].stage);
+  layout.inert = false;
+  status.textContent = draft?.book && !resume
+    ? 'Loaded the latest shared book. A different unsaved copy is stored in this browser.'
+    : 'Changes save for all visitors.';
+  if (resume) save();
+}
+
+retrySave.addEventListener('click', () => {
+  if (book) publishChanges();
+  else openSharedEditor();
+});
+addEventListener('online', publishChanges);
+addEventListener('beforeunload', event => {
+  if (!queuedSave) return;
+  event.preventDefault();
+  event.returnValue = true;
+});
+openSharedEditor();

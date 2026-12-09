@@ -1,8 +1,10 @@
 const assert = require("node:assert/strict");
-const { mkdtemp, rm } = require("node:fs/promises");
+const { mkdtemp, readFile, rm } = require("node:fs/promises");
+const { randomUUID } = require("node:crypto");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { test } = require("node:test");
+const { runInNewContext } = require("node:vm");
 
 test("the book and authenticated editor are the only pages served", async (t) => {
   const storageDir = await mkdtemp(join(tmpdir(), "crazyland-book-test-"));
@@ -119,10 +121,98 @@ test("the book and authenticated editor are the only pages served", async (t) =>
       assert.equal(allowed.headers.get("cache-control"), "no-store");
       assert.match(allowed.headers.get("content-security-policy"), /script-src 'self'(?:;|$)/);
       assert.match(allowed.headers.get("content-security-policy"), /frame-ancestors 'none'(?:;|$)/);
+      if (path === "/admin") assert.equal(allowed.headers.get("referrer-policy"), "same-origin");
       assert.match(await allowed.text(), path === "/admin" ? /id="spread-next"/ : /function selectSpread\(/);
     }
     const oldAdmin = await request("/admin/posts", { headers: { cookie: admin } });
     assert.equal(oldAdmin.status, 404);
+
+    await t.test("a saved book and its assets are shared with signed-out visitors", async () => {
+      const fixture = { window: {}, crypto: { randomUUID } };
+      runInNewContext(await readFile(join(__dirname, "../book/assets/book-data.js"), "utf8"), fixture);
+      const book = fixture.window.BookData.newBook();
+      const page = book.sheets[0].front;
+      page.text.value = "Shared book text";
+      page.strokes.push({ points: [[0.2, 0.3]], width: 8, color: "#222222" });
+      page.bookmarks.push({ id: "shared-tab", label: "Shared bookmark", edge: "right", position: 0.4 });
+      const imageId = randomUUID();
+      const png = await readFile(join(__dirname, "../book/assets/arrow1.png"));
+      page.layers = [
+        { id: "ink", type: "ink", name: "Ink", visible: true },
+        { id: "text", type: "text", name: "Text", visible: true },
+        { id: imageId, type: "image", name: "Shared image", visible: true,
+          x: 0.4, y: 0.6, width: 0.6, aspect: 1, scale: 1.2 }
+      ];
+      const publicImage = "/api/book/images/" + imageId;
+      const adminImage = "/api/admin/book/images/" + imageId;
+      const revision = randomUUID();
+      const put = (body, cookie = admin, requestOrigin = origin) => request("/api/admin/book", {
+        method: "PUT",
+        headers: { cookie, origin: requestOrigin, "Content-Type": "application/json" },
+        body: JSON.stringify(body)
+      });
+
+      assert.deepEqual(await (await request("/api/book")).json(), { revision: null, book: null });
+      assert.equal((await request("/api/admin/book")).status, 401);
+      assert.equal((await request(adminImage)).status, 401);
+      assert.equal((await put({ revision: null, updateId: revision, book }, "")).status, 401);
+      assert.equal((await put({ revision: null, updateId: revision, book }, visitor)).status, 403);
+      assert.equal((await put({ revision: null, updateId: revision, book }, admin, "https://example.test")).status, 403);
+      assert.equal((await put({ revision: null, updateId: revision, book })).status, 400);
+
+      const uploadHeaders = { origin, "Content-Type": "image/png" };
+      const upload = (body, cookie = admin) => request(adminImage, {
+        method: "PUT", headers: { ...uploadHeaders, cookie }, body
+      });
+      assert.equal((await upload(png, "")).status, 401);
+      assert.equal((await upload("not an image")).status, 400);
+      assert.equal((await upload(png)).status, 204);
+      assert.equal((await request(publicImage)).status, 404);
+
+      const saved = await put({ revision: null, updateId: revision, book });
+      assert.equal(saved.status, 200);
+      assert.deepEqual(await saved.json(), { revision });
+      assert.equal((await put({ revision: null, updateId: revision, book })).status, 200);
+      assert.equal((await put({ revision: null, updateId: randomUUID(), book })).status, 409);
+
+      const visitorBook = await request("/api/book");
+      assert.equal(visitorBook.headers.get("cache-control"), "no-store");
+      const visitorPage = (await visitorBook.json()).book.sheets[0].front;
+      assert.deepEqual(visitorPage, JSON.parse(JSON.stringify(page)));
+      const visitorImage = await request(publicImage);
+      assert.equal(visitorImage.headers.get("content-type"), "image/png");
+      assert.deepEqual(Buffer.from(await visitorImage.arrayBuffer()), png);
+
+      page.layers[1].visible = false;
+      page.layers[2].visible = false;
+      const [first, second] = await Promise.all([
+        put({ revision, updateId: randomUUID(), book }),
+        put({ revision, updateId: randomUUID(), book })
+      ]);
+      assert.deepEqual([first.status, second.status].sort(), [200, 409]);
+      const hidden = (await (await request("/api/book")).json()).book.sheets[0].front;
+      assert.equal(hidden.text.value, "");
+      assert.deepEqual(hidden.layers.map(({ id }) => id), ["ink"]);
+      assert.equal((await request(publicImage)).status, 404);
+      assert.equal((await request(adminImage, { headers: { cookie: admin } })).status, 200);
+
+      const authoritative = await request("/api/admin/book", { headers: { cookie: admin } });
+      assert.equal((await authoritative.json()).book.sheets[0].front.text.value, "Shared book text");
+      delete require.cache[require.resolve("../server.js")];
+      const freshApp = require("../server.js");
+      const restarted = await new Promise((resolve) => {
+        const listener = freshApp.listen(0, "127.0.0.1", () => resolve(listener));
+      });
+      try {
+        const restartedOrigin = "http://127.0.0.1:" + restarted.address().port;
+        const persisted = await httpFetch(restartedOrigin + "/api/book");
+        assert.deepEqual((await persisted.json()).book.sheets[0].front, hidden);
+        const persistedImage = await httpFetch(restartedOrigin + adminImage, { headers: { cookie: admin } });
+        assert.deepEqual(Buffer.from(await persistedImage.arrayBuffer()), png);
+      } finally {
+        await new Promise((resolve) => restarted.close(resolve));
+      }
+    });
 
     const signedInAt = Date.now();
     const expiringSession = await signInAs("test-admin");
