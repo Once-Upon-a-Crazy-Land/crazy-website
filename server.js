@@ -11,6 +11,7 @@ const helmet = require("helmet");
 dotenv.config();
 
 const app = express();
+const bookDir = path.join(__dirname, "book");
 const port = Number.parseInt(process.env.PORT || "3000", 10);
 const storageDir = process.env.STORAGE_DIR || "";
 const dataDir = process.env.DATA_DIR || (storageDir ? path.join(storageDir, "data") : path.join(__dirname, "data"));
@@ -95,27 +96,40 @@ class FileSessionStore extends session.Store {
 }
 
 const isProduction = process.env.NODE_ENV === "production";
+const authSessionLifetime = 24 * 60 * 60 * 1000;
+const oauthStateLifetime = 10 * 60 * 1000;
 if (isProduction) {
   app.set("trust proxy", 1);
 }
 
+const contentSecurityDirectives = {
+  defaultSrc: ["'self'"],
+  scriptSrc: ["'self'", "'unsafe-inline'"],
+  styleSrc: ["'self'", "'unsafe-inline'"],
+  imgSrc: ["'self'", "data:", "blob:", "https://cdn.discordapp.com"],
+  connectSrc: ["'self'"],
+  objectSrc: ["'none'"],
+  frameAncestors: ["'none'"],
+  baseUri: ["'self'"],
+  formAction: ["'self'"]
+};
+
 app.disable("x-powered-by");
 app.use(
   helmet({
-    contentSecurityPolicy: {
-      directives: {
-        defaultSrc: ["'self'"],
-        scriptSrc: ["'self'", "'unsafe-inline'"],
-        styleSrc: ["'self'", "'unsafe-inline'"],
-        imgSrc: ["'self'", "data:", "https://cdn.discordapp.com"],
-        connectSrc: ["'self'"],
-        objectSrc: ["'none'"],
-        frameAncestors: ["'none'"],
-        baseUri: ["'self'"],
-        formAction: ["'self'"]
-      }
-    },
+    contentSecurityPolicy: { directives: contentSecurityDirectives },
     crossOriginEmbedderPolicy: false
+  })
+);
+
+app.use(
+  ["/admin", "/login", "/auth/discord/callback", "/logout"],
+  (req, res, next) => {
+    res.set("Cache-Control", "no-store");
+    next();
+  },
+  helmet.contentSecurityPolicy({
+    directives: { ...contentSecurityDirectives, scriptSrc: ["'self'"] }
   })
 );
 
@@ -130,7 +144,7 @@ app.use(
       httpOnly: true,
       sameSite: "lax",
       secure: isProduction,
-      maxAge: 1000 * 60 * 60 * 24 * 7
+      maxAge: authSessionLifetime
     }
   })
 );
@@ -166,8 +180,6 @@ app.use((req, res, next) => {
 
   next();
 });
-app.use(express.static(path.join(__dirname)));
-app.use("/uploads", express.static(uploadsDir));
 
 const upload = multer({
   storage: multer.diskStorage({
@@ -245,8 +257,13 @@ function ensureConfigured(req, res, next) {
   next();
 }
 
+function isRecent(timestamp, lifetime) {
+  const age = Date.now() - timestamp;
+  return Number.isFinite(timestamp) && age >= 0 && age < lifetime;
+}
+
 function requireAdmin(req, res, next) {
-  if (!req.session.user) {
+  if (!req.session.user || !isRecent(req.session.authenticatedAt, authSessionLifetime)) {
     if (req.path.startsWith("/api/")) {
       res.status(401).json({ error: "Login required." });
       return;
@@ -705,6 +722,7 @@ app.get("/login", ensureConfigured, async (req, res) => {
   const state = crypto.randomUUID();
   const returnTo = getSafeReturnPath(req.query.returnTo);
   req.session.oauthState = state;
+  req.session.oauthStartedAt = Date.now();
   req.session.returnTo = returnTo;
 
   try {
@@ -718,15 +736,18 @@ app.get("/login", ensureConfigured, async (req, res) => {
 app.get("/auth/discord/callback", ensureConfigured, async (req, res) => {
   const { code, state } = req.query;
 
-  if (!code || !state || state !== req.session.oauthState) {
+  if (!code || !state || state !== req.session.oauthState ||
+      !isRecent(req.session.oauthStartedAt, oauthStateLifetime)) {
     res.status(400).send("<h1>Invalid OAuth state</h1><p>Please try logging in again.</p>");
     return;
   }
 
+  const returnTo = getSafeReturnPath(req.session.returnTo);
   delete req.session.oauthState;
-
+  delete req.session.oauthStartedAt;
+  delete req.session.returnTo;
   try {
-    const returnTo = getSafeReturnPath(req.session.returnTo);
+    await saveSession(req);
     const token = await exchangeCodeForToken(String(code));
     const user = await fetchDiscordUser(token.access_token);
 
@@ -736,12 +757,11 @@ app.get("/auth/discord/callback", ensureConfigured, async (req, res) => {
       username: user.username,
       avatar: user.avatar
     };
+    req.session.authenticatedAt = Date.now();
     await saveSession(req);
     res.redirect(returnTo);
-  } catch (error) {
-    res.status(500).send(
-      `<h1>Discord login failed</h1><p>${error.message}</p>`
-    );
+  } catch {
+    res.status(503).send("<h1>Login temporarily unavailable</h1><p>Please try again.</p>");
   }
 });
 
@@ -755,6 +775,18 @@ app.post("/logout", (req, res) => {
     res.redirect("/");
   });
 });
+
+app.use("/book-assets", express.static(path.join(bookDir, "assets"), { index: false, redirect: false }));
+app.get("/", (req, res) => res.sendFile(path.join(bookDir, "book-turn.html")));
+app.get("/admin", ensureConfigured, requireAdmin, (req, res) => {
+  res.sendFile(path.join(bookDir, "admin.html"));
+});
+app.get("/admin/book-editor.js", ensureConfigured, requireAdmin, (req, res) => {
+  res.sendFile(path.join(bookDir, "admin.js"));
+});
+
+// End the book-only routing table before the archived website routes below.
+app.use((req, res) => res.sendStatus(404));
 
 app.get("/api/me", (req, res) => {
   res.json({
@@ -3850,6 +3882,10 @@ app.use((error, req, res, next) => {
   next(error);
 });
 
-app.listen(port, () => {
-  console.log(`Crazyland server running on http://localhost:${port}`);
-});
+if (require.main === module) {
+  app.listen(port, () => {
+    console.log(`Crazyland server running on http://localhost:${port}`);
+  });
+}
+
+module.exports = app;

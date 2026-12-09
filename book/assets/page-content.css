@@ -1,0 +1,258 @@
+:root { --page-ratio: calc(650 / 900); }
+
+.paper-text {
+  position: absolute;
+  z-index: 1;
+  width: 73%;
+  margin: 0;
+  color: #382412;
+  font: normal calc(var(--text-size) * 100cqw / 650)/1.44 Georgia, serif;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+
+.page-artwork { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.page-artwork > .paper-ink { position: absolute; inset: 0; width: 100%; height: 100%; }
+.page-artwork > .paper-text { z-index: auto; }
+.paper-image { position: absolute; transform: translate(-50%, -50%); }
+.paper-image > img { display: block; width: 100%; height: auto; object-fit: contain; }
+
+.page-bookmark {
+  --bookmark-covered: calc(100% - var(--bookmark-reveal));
+  position: absolute;
+  z-index: 2;
+  min-height: 22px;
+  max-width: 22cqw;
+  padding: .3em .55em;
+  overflow: hidden;
+  border: 1px solid transparent;
+  background: transparent;
+  color: transparent;
+  font: 650 clamp(8px, 3cqw, 15px)/1.15 system-ui, sans-serif;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.page-bookmark:hover:not(:disabled) { background: transparent; }
+
+.bookmark-art::before {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  /* Fit the inked strip inside the button, leaving the PNG padding outside. */
+  background: url("/book-assets/marker.png") center 48% / 100% 217% no-repeat;
+  filter: var(--bookmark-tint, none);
+  pointer-events: none;
+  content: "";
+}
+
+.bookmark-art[data-color="pink"] { --bookmark-tint: hue-rotate(128deg) saturate(.8) brightness(1.22); }
+.bookmark-art[data-color="green"] { --bookmark-tint: hue-rotate(-112deg) saturate(.75) brightness(1.2); }
+.bookmark-art[data-color="yellow"] { --bookmark-tint: hue-rotate(192deg) saturate(.95) brightness(1.3); }
+
+.bookmark-symbol {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  filter: var(--bookmark-tint, none);
+  pointer-events: none;
+}
+
+.page-bookmark .bookmark-symbol {
+  left: auto;
+  width: calc(100% * var(--bookmark-length));
+  /* Cancel the paper's length scale so the ink keeps its proportions. */
+  transform: scaleX(calc(1 / var(--bookmark-length)));
+  transform-origin: right center;
+  object-fit: contain;
+  object-position: right center;
+}
+
+.page-stage .bookmark-left .bookmark-symbol {
+  right: auto;
+  left: 0;
+  transform-origin: left center;
+  object-position: left center;
+}
+
+.bookmark-left, .bookmark-right {
+  top: var(--tab-position);
+  transform: translate(var(--bookmark-frame-shift), -50%) scaleX(var(--bookmark-length));
+  transform-origin: var(--bookmark-frame-anchor) center;
+}
+.bookmark-left {
+  left: 0;
+  --bookmark-frame-shift: calc(-1 * var(--bookmark-reveal));
+  --bookmark-frame-anchor: var(--bookmark-reveal);
+}
+.bookmark-right {
+  right: 0;
+  --bookmark-frame-shift: var(--bookmark-reveal);
+  --bookmark-frame-anchor: var(--bookmark-covered);
+}
+.bookmark-top, .bookmark-bottom {
+  left: var(--tab-position);
+  transform: translate(-50%, -50%) rotate(var(--bookmark-angle))
+    scaleX(var(--bookmark-length)) translateX(calc(var(--bookmark-reveal) - 50%));
+}
+.bookmark-top { top: 0; --bookmark-angle: -90deg; }
+.bookmark-bottom { top: 100%; --bookmark-angle: 90deg; }
+.page-bookmark:focus-visible { outline: 2px solid #4d3e9b; outline-offset: 2px; }
+    .book-cover {
+      position: absolute;
+      inset: 50% auto auto 50%;
+      z-index: -2;
+      width: calc(100% + 2 * var(--cover-margin));
+      aspect-ratio: 13 / 10;
+      overflow: hidden;
+      transform: translate(-50%, -50%);
+      pointer-events: none;
+    }
+
+    .book-cover img {
+      display: block;
+      width: 100%;
+      height: auto;
+    }
+
+    .page-stitches {
+      position: absolute;
+      inset: 0 auto 0 -52%;
+      z-index: 1;
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      pointer-events: none;
+    }
+
+    /* Each page clips the artwork to its own half of the center seam. */
+    .page-left .page-stitches { left: 48%; }
+    .book > .page:has(.paper-layer:not([hidden])) > .page-stitches { display: none; }
+    .book > .page-left > .page-stitches { clip-path: inset(0 48% 0 0); }
+    .book > .page-right > .page-stitches { clip-path: inset(0 0 0 52%); }
+
+    .paper-stacks {
+      position: absolute;
+      inset: 0;
+      z-index: -1;
+      display: grid;
+      grid-template-columns: inherit;
+      pointer-events: none;
+    }
+
+    .paper-stack { position: relative; }
+
+    .stack-sheet {
+      position: absolute;
+      top: var(--top);
+      right: 0;
+      width: calc(100% + var(--edge));
+      height: calc(100% + var(--edge) - var(--top));
+      transform: scale(var(--facing, 1), var(--flip, 1));
+    }
+
+    .stack-sheet:nth-child(1) {
+      --edge: calc(4 * var(--stack-step));
+      --top: var(--stack-step);
+      --flip: -1;
+    }
+
+    .stack-sheet:nth-child(2) {
+      --edge: calc(3 * var(--stack-step));
+      --top: calc(-1.5 * var(--stack-step));
+    }
+
+    .stack-sheet:nth-child(3) {
+      --edge: calc(2 * var(--stack-step));
+      --top: calc(-0.5 * var(--stack-step));
+      --flip: -1;
+    }
+
+    .stack-sheet:nth-child(4) {
+      --edge: var(--stack-step);
+      --top: calc(-0.8 * var(--stack-step));
+    }
+
+    .paper-stack-right { --facing: -1; }
+
+    .paper-stack-right .stack-sheet {
+      right: auto;
+      left: 0;
+    }
+
+    .page-art {
+      position: absolute;
+      inset: 0;
+      display: block;
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      transform: scale(var(--paper-facing, 1), var(--paper-flip, 1));
+    }
+
+    .page-right .page-art { --paper-facing: -1; }
+
+    .turn {
+      position: absolute;
+      bottom: clamp(18px, 5%, 32px);
+      z-index: 1;
+      display: grid;
+      width: 44px;
+      height: 44px;
+      padding: 0;
+      border: 0;
+      place-items: center;
+      background: transparent;
+      outline: none;
+      color: inherit;
+      cursor: pointer;
+      pointer-events: auto;
+    }
+
+    #turning-sheet .turn { pointer-events: none; }
+    .turn-back { left: clamp(24px, 8%, 44px); }
+    .turn-forward { right: clamp(24px, 8%, 44px); }
+    .page-left .turn-forward, .page-right .turn-back { display: none; }
+
+    .arrow {
+      position: absolute;
+      inset: 50% auto auto 50%;
+      width: 56px;
+      height: 56px;
+      transform: translate(-50%, -50%);
+      background: var(--arrow-art) center / contain no-repeat;
+      pointer-events: none;
+    }
+
+    .turn-forward .arrow { transform: translate(-50%, -50%) scaleX(-1); }
+
+    :is(.book, .editor-spread, .strip-bookmarks) .page-bookmark {
+      inset: var(--bookmark-y) auto auto var(--bookmark-x);
+      transform: translate(calc(-1 * var(--bookmark-covered)), -50%) scaleX(calc(var(--bookmark-fold, 1) * var(--bookmark-length)));
+      transform-origin: var(--bookmark-covered) center;
+      z-index: 0;
+      border: 0;
+      min-width: 36px;
+      max-width: clamp(36px, 10vw, 75px);
+      color: transparent;
+      font-size: clamp(9px, 1.65vw, 12px);
+    }
+
+    .book .page-bookmark[data-covered="false"] { z-index: 2; }
+    .book .page-bookmark[data-covered="true"] { pointer-events: none; }
+    .book .page-bookmark[data-covered="true"]::after {
+      position: absolute;
+      inset: 0 0 0 var(--bookmark-covered);
+      pointer-events: auto;
+      content: "";
+    }
+
+    :is(.book, .editor-spread, .strip-bookmarks) .page-bookmark:is([data-anchor="top"], [data-anchor="bottom"]) {
+      transform: translate(-50%, -50%) scaleX(var(--bookmark-fold, 1))
+        rotate(var(--bookmark-angle)) scaleX(var(--bookmark-length)) translateX(calc(var(--bookmark-reveal) - 50%));
+      transform-origin: center;
+    }

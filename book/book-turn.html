@@ -1,0 +1,758 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Crazyland · Book preview</title>
+  <link rel="stylesheet" href="/book-assets/page-content.css">
+  <link rel="preload" as="image" href="/book-assets/arrow1.png">
+  <link rel="preload" as="image" href="/book-assets/arrow2.png">
+  <link rel="preload" as="image" href="/book-assets/arrow3.png">
+  <script src="/book-assets/book-data.js"></script>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      display: grid;
+      min-height: 100svh;
+      margin: 0;
+      place-items: center;
+      background: #fdfdfd;
+      color: #141414;
+    }
+
+    .book, #turning-sheet {
+      -webkit-user-select: none;
+      user-select: none;
+      -webkit-tap-highlight-color: transparent;
+      -webkit-touch-callout: none;
+    }
+
+    .book {
+      isolation: isolate;
+      z-index: 500;
+      --page-layout-inset: clamp(24px, 3.8vw, 46px);
+      --cover-margin: clamp(10px, 1.8vw, 22px);
+      --stack-step: clamp(2.5px, 0.46vw, 4.5px);
+      position: relative;
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      width: min(calc(96vw - 2 * var(--page-layout-inset)), calc(96svh * 1.3 - 2 * var(--page-layout-inset)), 1480px);
+    }
+
+    .page {
+      position: relative;
+      aspect-ratio: var(--page-ratio);
+      overflow: hidden;
+    }
+
+    .book > .page { overflow: visible; }
+    .page-bookmarks, .page-surface { position: absolute; inset: 0; }
+    .page-bookmarks { pointer-events: none; }
+    .page-surface { z-index: 1; overflow: hidden; }
+
+    .page-content { position: absolute; inset: 0; z-index: 0; pointer-events: none; }
+    .paper-layer { position: absolute; inset: 0; }
+    .paper-layer { container-type: inline-size; isolation: isolate; }
+
+    #turning-sheet, .turn-frame, .turn-pages, .strip-paper {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+    }
+
+    .sheet-strip {
+      position: fixed;
+      inset: 0 auto auto 0;
+      width: calc(var(--strip-size) + 0.75px);
+      height: var(--page-height);
+      transform-origin: 0 0;
+    }
+
+    .strip-paper { overflow: hidden; z-index: 1; }
+
+    .strip-bookmarks {
+      position: absolute;
+      inset: calc(-1 * var(--bookmark-bleed)) 0;
+      overflow: hidden;
+      pointer-events: none;
+    }
+
+    .sheet-strip:first-child .strip-bookmarks { left: calc(-1 * var(--bookmark-bleed)); }
+    .sheet-strip:last-child .strip-bookmarks { right: calc(-1 * var(--bookmark-bleed)); }
+    .sheet-strip.front-facing .strip-bookmarks[data-face="front"],
+    .sheet-strip:not(.front-facing) .strip-bookmarks[data-face="back"] { z-index: 2; }
+
+    .sheet-strip:last-child { width: var(--strip-size); }
+
+    .sheet-strip .page {
+      position: absolute;
+      top: 0;
+      left: calc(-1 * var(--strip-index) * var(--strip-size));
+      width: var(--page-width);
+      height: var(--page-height);
+    }
+
+    .sheet-strip .page-left { transform: scaleX(-1); }
+
+    .notebook-sheet .sheet-strip {
+      width: var(--page-width);
+      height: calc(var(--strip-size) + 0.75px);
+    }
+
+    .notebook-sheet .sheet-strip:last-child { height: var(--strip-size); }
+
+    .notebook-sheet .sheet-strip .page {
+      top: calc(-1 * var(--strip-index) * var(--strip-size));
+      left: 0;
+    }
+
+    .notebook-sheet .reverse-notebook-face { transform: scaleY(-1); }
+
+    @media (max-width: 640px) {
+      body {
+        place-items: end center;
+        padding-bottom: max(14px, 10svh);
+      }
+
+      .book {
+        grid-template-columns: minmax(0, 1fr);
+        --page-layout-inset: clamp(16px, 5.4vw, 25px);
+        --cover-margin: clamp(12px, 3.35vw, 18px);
+        width: min(calc(96vw - 2 * var(--page-layout-inset)), calc(43svh * var(--page-ratio)));
+      }
+
+      .book-cover { left: calc(50% + 5px); aspect-ratio: 13 / 20; }
+      /* Show the right-hand half of the same cover at its original proportions. */
+      .book-cover img { width: 200%; transform: translateX(-50%); }
+
+      .paper-stack-left { display: none; }
+
+      .paper-stack-right { --facing: 1; }
+
+      .paper-stack-right .stack-sheet { left: calc(var(--edge) / -2); }
+
+      .book > .page-left, .page-stitches { display: none; }
+      .page-right .page-art { --paper-facing: 1; }
+      .page-right .turn-back { display: grid; }
+    }
+
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+  </style>
+</head>
+<body>
+  <main class="book" aria-label="Book artwork preview">
+    <div class="page page-left">
+      <div class="page-bookmarks"></div>
+      <div class="page-content"></div>
+      <img class="page-stitches" src="/book-assets/stitches.png" width="650" height="900" alt="" draggable="false">
+    </div>
+    <div class="page page-right">
+      <div class="page-bookmarks"></div>
+      <div class="page-content"></div>
+      <img class="page-stitches" src="/book-assets/stitches.png" width="650" height="900" alt="" draggable="false">
+    </div>
+    <p class="sr-only" role="status" id="turn-status"></p>
+  </main>
+  <div id="turning-sheet" aria-hidden="true" inert hidden></div>
+  <template id="paper-face">
+    <div class="paper-layer">
+      <div class="page-surface">
+        <img class="page-art" width="650" height="900" alt="" draggable="false">
+        <img class="page-stitches" src="/book-assets/stitches.png" width="650" height="900" alt="" draggable="false">
+        <div class="page-artwork"></div>
+        <div class="page-arrows">
+          <button class="turn turn-back" type="button" data-turn="-1" aria-label="Turn back one page" aria-keyshortcuts="ArrowLeft">
+            <span class="arrow" aria-hidden="true"></span>
+          </button>
+          <button class="turn turn-forward" type="button" data-turn="1" aria-label="Turn forward one page" aria-keyshortcuts="ArrowRight">
+            <span class="arrow" aria-hidden="true"></span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </template>
+
+  <script type="module">
+    const book = document.querySelector('.book');
+    book.prepend(BookData.bookBackdrop());
+    const leftPage = document.querySelector('.page-left');
+    const rightPage = document.querySelector('.page-right');
+    const status = document.querySelector('#turn-status');
+    const sheet = document.querySelector('#turning-sheet');
+    const paperFace = document.querySelector('#paper-face').content.firstElementChild;
+    const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+    const mobileLayout = matchMedia('(max-width: 640px)');
+    const stripCount = 36;
+    const bookmarkBleed = 128;
+    sheet.style.setProperty('--bookmark-bleed', bookmarkBleed + 'px');
+    const arrowArt = BookData.arrowArt;
+    const turnDuration = 920;
+    const bookmarkTurnDuration = 560;
+    const bookmarkTurnGap = 150;
+    const turnSoundClips = [[0, 0.545], [0.595, 1.125], [1.770, 0.850], [2.670, 1.230], [3.950, 0.690]];
+    const turnSoundData = fetch('/book-assets/page-turn-sounds.wav')
+      .then(response => response.ok ? response.arrayBuffer() : null)
+      .catch(() => null);
+    let turnSoundContext;
+    let turnSoundBuffer;
+    let previousTurnSound = -1;
+    const inkImages = new WeakMap();
+    const layerFaces = new WeakMap();
+    let bookData = BookData.load();
+    let faces = BookData.faces(bookData);
+    let [firstEndpaper, lastEndpaper] = BookData.endpaperFaces(bookData);
+    let bookmarks = [];
+    const requested = new URLSearchParams(location.search);
+    let activeTurn = null;
+    const requestedFace = findFace(requested.get('page'), requested.get('side') === 'back' ? 'back' : 'front');
+    let position = requested.get('page') === lastEndpaper.sheet.id ? faces.length - 1 : Math.max(0, requestedFace);
+
+    function findFace(sheetId, side) {
+      return faces.findIndex(face => face.sheet.id === sheetId && face.side === side);
+    }
+
+    function faceAt(index) {
+      if (index === -1) return firstEndpaper;
+      if (index === faces.length) return lastEndpaper;
+      return faces[index];
+    }
+
+    function rightFaceIndex(index = position) {
+      // A desktop spread opens after the last left-hand back and before the next front.
+      return BookData.rightFaceIndex(index);
+    }
+
+    function turnIndices(direction, from = position) {
+      const outgoing = mobileLayout.matches ? from : rightFaceIndex(from) + (direction === 1 ? 0 : -1);
+      return { outgoing, target: outgoing + direction };
+    }
+
+    function canTurn(direction) {
+      const { target } = turnIndices(direction);
+      return target >= 0 && target < faces.length;
+    }
+
+    function inkImage(strokes) {
+      if (!inkImages.has(strokes)) {
+        const imageCanvas = document.createElement('canvas');
+        imageCanvas.width = 650;
+        imageCanvas.height = 900;
+        BookData.drawInk(imageCanvas, strokes);
+        inkImages.set(strokes, imageCanvas.toDataURL('image/png'));
+      }
+      const image = document.createElement('img');
+      image.className = 'paper-ink';
+      image.draggable = false;
+      image.alt = '';
+      image.src = inkImages.get(strokes);
+      return image;
+    }
+
+    function createPaperLayer(face) {
+      const { sheet: sheetData, content } = face;
+      const layer = paperFace.cloneNode(true);
+      layerFaces.set(layer, face);
+      BookData.drawPaperArt(layer.querySelector('.page-art'), face);
+      const decorations = [];
+      for (const item of BookData.layers(content)) {
+        if (!item.visible) continue;
+        if (item.type === 'ink') {
+          const strokes = BookData.layerStrokes(content, item);
+          if (strokes.length) decorations.push(inkImage(strokes));
+        } else if (item.type === 'text' && content.text.value) {
+          decorations.push(BookData.textMark(content.text));
+        } else if (item.type === 'image') {
+          decorations.push(BookData.imageMark(item));
+        }
+      }
+      layer.querySelector('.page-artwork').replaceChildren(...decorations);
+      const index = faces.indexOf(face);
+      const arrows = layer.querySelector('.page-arrows');
+      if (sheetData.endpaper) {
+        arrows.remove();
+        return layer;
+      }
+      const arrowImage = arrowArt[index % arrowArt.length];
+      arrows.style.setProperty('--arrow-art', 'url("' + arrowImage + '")');
+      if (index === 0) arrows.querySelector('.turn-back').remove();
+      if (index === faces.length - 1) arrows.querySelector('.turn-forward').remove();
+      return layer;
+    }
+
+    function arrangeStack(page, top, step, count, endpaper = null) {
+      const stack = page.querySelector('.page-content');
+      const mounted = new Map(Array.from(stack.children, layer => [layerFaces.get(layer), layer]));
+      const layers = [];
+      if (endpaper) {
+        const layer = mounted.get(endpaper) || createPaperLayer(endpaper);
+        layer.querySelector('.page-surface').inert = count > 0;
+        layers.push(layer);
+      }
+
+      // The next faces are already in the stack when the top leaf lifts.
+      for (let depth = count - 1; depth >= 0; depth--) {
+        const face = faceAt(top + step * depth);
+        const layer = mounted.get(face) || createPaperLayer(face);
+        layer.hidden = activeTurn?.liftedFaces.has(face) ?? false;
+        layer.querySelector('.page-surface').inert = depth !== 0;
+        layers.push(layer);
+      }
+
+      stack.replaceChildren(...layers);
+    }
+
+    function loadBookmarks() {
+      for (const { tab } of bookmarks) tab.remove();
+      bookmarks = [firstEndpaper, ...faces, lastEndpaper].flatMap(({ sheet, side, content }, index) => content.bookmarks.map(bookmark => {
+        const tab = BookData.bookmarkMark(bookmark, sheet.id, side);
+        const label = bookmark.label.trim() || 'Bookmark';
+        const title = sheet.title || (sheet.endpaper === 'first' ? 'First page' : sheet.endpaper === 'last' ? 'Last page' : 'Sheet');
+        tab.title = label;
+        tab.setAttribute('aria-label', label + ' · ' + title + (sheet.endpaper ? '' : ', ' + side));
+        return { index: index - 1, bookmark, tab, slot: 0 };
+      }));
+    }
+
+    function bookmarkStack(page, notebook) {
+      const layers = Array.from(page.querySelectorAll('.paper-layer:not([hidden])'));
+      const byOwner = new Map(layers.map(layer => {
+        const face = layerFaces.get(layer);
+        return [notebook ? face : face.sheet, layer];
+      }));
+      return { top: layers.at(-1), byOwner, fallback: page.querySelector('.page-bookmarks') };
+    }
+
+    function layoutBookmarks() {
+      if (!bookmarks.length) return;
+      const notebook = mobileLayout.matches;
+      const right = rightFaceIndex();
+      const leftBounds = leftPage.getBoundingClientRect();
+      const rightBounds = rightPage.getBoundingClientRect();
+      const leftStack = bookmarkStack(leftPage, notebook);
+      const rightStack = bookmarkStack(rightPage, notebook);
+      const visible = bookmarks.filter(mark => {
+        if (!notebook || (mark.index >= 0 && mark.index < faces.length)) return true;
+        mark.tab.remove();
+        return false;
+      });
+
+      for (const { mark, edge, slot } of BookData.bookmarkSlots(visible, rightBounds.width, rightBounds.height, notebook)) {
+        mark.slot = slot;
+        const onLeft = !notebook && mark.index < right;
+        const { width, height } = onLeft ? leftBounds : rightBounds;
+        if (!sheet.contains(mark.tab)) {
+          const stack = onLeft ? leftStack : rightStack;
+          const face = faceAt(mark.index);
+          const owner = stack.byOwner.get(notebook ? face : face.sheet);
+          const covered = !owner || owner !== stack.top || layerFaces.get(owner) !== face;
+          const layer = owner ?? stack.fallback;
+          if (mark.tab.parentElement !== layer) layer.append(mark.tab);
+          mark.tab.dataset.covered = String(covered);
+          BookData.placeBookmark(mark.tab, BookData.bookmarkPlacement(edge, slot, width, height, onLeft, notebook));
+        }
+        const atFirst = mark.index === -1 && right === 0;
+        const atLast = mark.index === faces.length && right === faces.length;
+        if (mark.index === position || atFirst || atLast) mark.tab.setAttribute('aria-current', 'page');
+        else mark.tab.removeAttribute('aria-current');
+      }
+    }
+
+    function mountTurningBookmarks(turn, spread) {
+      if (!turn.movingBookmarks.length || turn.bookmarkSpread === spread) return;
+      turn.bookmarkSpread = spread;
+      const { stripSize, crossSize } = spread;
+      const width = stripSize * stripCount;
+      const stripAt = radial => Math.max(0, Math.min(Math.floor(radial / stripSize), stripCount - 1));
+      for (const slice of turn.slices) {
+        for (const rail of Object.values(slice.bookmarkRails)) rail.remove();
+        slice.bookmarkRails = {};
+      }
+
+      // Each visible part of a tab shares the transform and depth of its own paper strip.
+      for (const { index, bookmark, tab, slot } of turn.movingBookmarks) {
+        const face = index === turn.firstIndex ? 'front' : 'back';
+        const edge = bookmark.edge;
+        const across = edge === 'top' || edge === 'bottom';
+        const inset = BookData.bookmarkInset(edge, width, crossSize);
+        const radial = across ? width * slot : width - inset;
+        const reach = across ? 16 : bookmarkBleed;
+        const cross = across ? (edge === 'top' ? inset : crossSize - inset) : crossSize * slot;
+        const symbol = tab.querySelector('.bookmark-symbol');
+        for (let index = stripAt(radial - reach); index <= stripAt(radial + reach); index++) {
+          const slice = turn.slices[index];
+          if (!slice.bookmarkRails[face]) {
+            const rail = document.createElement('div');
+            rail.className = 'strip-bookmarks';
+            rail.dataset.face = face;
+            slice.strip.append(rail);
+            slice.bookmarkRails[face] = rail;
+          }
+
+          const copy = tab.cloneNode(true);
+          if (symbol) copy.querySelector('.bookmark-symbol').getContext('2d').drawImage(symbol, 0, 0);
+          const x = radial - index * stripSize + (index === 0 ? bookmarkBleed : 0);
+          BookData.placeBookmark(copy, { x, y: cross + bookmarkBleed, anchor: across ? edge : 'side', fold: 1 });
+          slice.bookmarkRails[face].append(copy);
+        }
+      }
+    }
+
+    function showBook() {
+      if (mobileLayout.matches) {
+        BookData.setEndpaperBacking(book, firstEndpaper, null);
+        arrangeStack(rightPage, position, -1, position + 1);
+      } else {
+        BookData.setEndpaperBacking(book, firstEndpaper, lastEndpaper);
+        const right = rightFaceIndex();
+        arrangeStack(leftPage, right - 1, -2, right / 2, firstEndpaper);
+        arrangeStack(rightPage, right, 2, (faces.length - right) / 2, lastEndpaper);
+      }
+      layoutBookmarks();
+    }
+
+    await BookData.prepareImages(bookData);
+    loadBookmarks();
+    showBook();
+
+    function measureSpread(notebook) {
+      const left = leftPage.getBoundingClientRect();
+      const right = rightPage.getBoundingClientRect();
+      const stripSize = (notebook ? right.height : right.width) / stripCount;
+      sheet.style.setProperty('--page-width', `${right.width}px`);
+      sheet.style.setProperty('--page-height', `${right.height}px`);
+      sheet.style.setProperty('--strip-size', `${stripSize}px`);
+
+      return {
+        hinge: notebook ? right.top : (left.right + right.left) / 2,
+        crossCenter: notebook ? right.left + right.width / 2 : right.top + right.height / 2,
+        crossSize: notebook ? right.width : right.height,
+        stripSize,
+        halfGutter: notebook ? 0 : (right.left - left.right) / 2,
+        camera: Math.max(right.width, right.height) * 7.8
+      };
+    }
+
+    function copyFace(page, content) {
+      const face = page.cloneNode(false);
+      const pageContent = page.querySelector('.page-content').cloneNode(false);
+      pageContent.append(createPaperLayer(content));
+      face.append(pageContent);
+      return face;
+    }
+
+    function buildSheet(front, back, notebook, firstFace, secondFace) {
+      const slices = [];
+      const frontTemplate = copyFace(front, firstFace);
+      const backTemplate = copyFace(back, secondFace);
+      if (notebook) backTemplate.classList.add('reverse-notebook-face');
+      backTemplate.hidden = true;
+
+      // Clip copies of the real page into strips so every part of its content
+      // follows the same bend as the paper.
+      for (let index = 0; index < stripCount; index++) {
+        const strip = document.createElement('div');
+        strip.className = 'sheet-strip';
+        strip.style.setProperty('--strip-index', index);
+        const frontFace = frontTemplate.cloneNode(true);
+        const backFace = backTemplate.cloneNode(true);
+        const paper = document.createElement('div');
+        paper.className = 'strip-paper';
+        paper.append(frontFace, backFace);
+        strip.append(paper);
+        slices.push({ strip, frontFace, backFace, bookmarkRails: {} });
+      }
+
+      return slices;
+    }
+
+    function placeStrip(strip, spread, notebook, direction, distance, depth, radialSlope, depthSlope) {
+      const { hinge, crossCenter, crossSize, camera } = spread;
+      const perspective = 1 - depth / camera;
+      const perspectiveSlope = -depthSlope / camera;
+      const radialScale = (hinge * perspectiveSlope + direction * radialSlope) / perspective;
+      const crossScale = crossCenter * perspectiveSlope / perspective;
+      const radialPosition = hinge + direction * distance / perspective;
+      const crossPosition = crossCenter - crossSize / 2 / perspective;
+      const perspectiveTerm = perspectiveSlope / perspective;
+
+      // Swap the radial and cross axes for a sheet hinged at the top.
+      const matrix = notebook
+        ? [1 / perspective, 0, 0, 0, crossScale, radialScale, 0, perspectiveTerm, 0, 0, 1, 0, crossPosition, radialPosition, 0, 1]
+        : [radialScale, crossScale, 0, perspectiveTerm, 0, 1 / perspective, 0, 0, 0, 0, 1, 0, radialPosition, crossPosition, 0, 1];
+      strip.style.transform = `matrix3d(${matrix.join(',')})`;
+    }
+
+    function drawSheet(turn, progress, spread) {
+      const { direction, notebook, slices } = turn;
+      const { stripSize, halfGutter, camera } = spread;
+      const swing = notebook
+        ? 2 * Math.PI * (direction === 1 ? 1 - progress : progress)
+        : Math.PI * progress;
+      const lift = Math.sin(progress * Math.PI);
+      const bend = lift ** 1.15;
+      let distance = halfGutter * Math.cos(swing);
+      let depth = halfGutter * Math.sin(swing);
+      let projectedDistance = distance / (1 - depth / camera);
+      const behind = notebook && (direction === 1 ? progress < 0.5 : progress > 0.5);
+      mountTurningBookmarks(turn, spread);
+
+      slices.forEach(({ strip, frontFace, backFace }, index) => {
+        const position = (index + 0.5) / stripCount;
+        const curvature = notebook ? 0.76 : 1.22;
+        const angle = swing + bend * curvature * (position - 0.28);
+        const radialSlope = Math.cos(angle);
+        const depthSlope = Math.sin(angle);
+        const nextDepth = depth + stripSize * depthSlope;
+        const nextDistance = distance + stripSize * radialSlope;
+        const nextProjectedDistance = nextDistance / (1 - nextDepth / camera);
+        const facingFront = nextProjectedDistance >= projectedDistance;
+        // Interleave strips from different leaves by depth. The resting book sits
+        // between the two layer bands so notebook sheets can pass behind it.
+        const layer = (behind ? 250 : 750) + Math.round(750 * (depth + nextDepth) / camera);
+
+        placeStrip(strip, spread, notebook, notebook ? 1 : direction, distance, depth, radialSlope, depthSlope);
+        strip.style.zIndex = String(layer);
+        if (turn.movingBookmarks.length) strip.classList.toggle('front-facing', facingFront);
+        frontFace.hidden = !facingFront;
+        backFace.hidden = facingFront;
+        projectedDistance = nextProjectedDistance;
+        distance = nextDistance;
+        depth = nextDepth;
+      });
+    }
+
+    function finishTurn({ direction, destination, restoreFocus, bookmark }) {
+      activeTurn = null;
+      sheet.hidden = true;
+      sheet.replaceChildren();
+      position = destination;
+      showBook();
+
+      if (bookmark) {
+        bookmark.focus({ preventScroll: true });
+        status.textContent = 'Opened ' + bookmark.getAttribute('aria-label') + '.';
+        return;
+      }
+
+      if (restoreFocus) {
+        const nextDirection = canTurn(direction) ? direction : -direction;
+        const buttons = book.querySelectorAll('button[data-turn="' + nextDirection + '"]');
+        const next = Array.from(buttons).find(button => !button.closest('[inert]') && button.getClientRects().length);
+        next?.focus({ preventScroll: true });
+      }
+      status.textContent = direction === 1 ? 'Turned one page forward.' : 'Turned one page back.';
+    }
+
+    function liftSheet(animation, from, startTime) {
+      const { direction, notebook, liftedFaces } = animation;
+      const front = notebook || direction === 1 ? rightPage : leftPage;
+      const back = notebook || direction === -1 ? rightPage : leftPage;
+      const { outgoing, target } = turnIndices(direction, from);
+      // The next notebook face comes up from behind on a forward turn.
+      const firstIndex = notebook && direction === 1 ? target : outgoing;
+      const firstFace = faceAt(firstIndex);
+      const secondIndex = firstIndex + (firstFace.side === 'front' ? 1 : -1);
+      const slices = buildSheet(front, back, notebook, firstFace, faceAt(secondIndex));
+      const movingBookmarks = notebook ? [] : bookmarks.filter(mark => mark.index === firstIndex || mark.index === secondIndex);
+
+      const element = document.createElement('div');
+      element.className = 'turn-frame';
+      element.classList.toggle('notebook-sheet', notebook);
+      const paper = document.createElement('div');
+      paper.className = 'turn-pages';
+      paper.append(...slices.map(({ strip }) => strip));
+      const restingTabs = document.createElement('div');
+      restingTabs.hidden = true;
+      restingTabs.append(...movingBookmarks.map(({ tab }) => tab));
+      element.append(paper, restingTabs);
+
+      const liftedFace = notebook && direction === 1 ? null : firstFace;
+      if (liftedFace) {
+        liftedFaces.add(liftedFace);
+        const layer = Array.from(front.querySelectorAll('.paper-layer')).find(layer => layerFaces.get(layer) === liftedFace);
+        if (layer) layer.hidden = true;
+      }
+
+      sheet.append(element);
+      layoutBookmarks();
+      return { element, direction, notebook, slices, firstIndex, movingBookmarks, liftedFace, target, startTime };
+    }
+
+    function prepareTurnSounds() {
+      const Context = window.AudioContext || window.webkitAudioContext;
+      if (!Context) return null;
+      try {
+        if (!turnSoundContext) {
+          turnSoundContext = new Context();
+          turnSoundBuffer = turnSoundData.then(bytes => bytes ? turnSoundContext.decodeAudioData(bytes) : null).catch(() => null);
+        }
+        // Unlock audio while the click or key press still has user activation.
+        return Promise.all([turnSoundContext.resume(), turnSoundBuffer]).then(([, buffer]) => buffer).catch(() => null);
+      } catch {
+        return null;
+      }
+    }
+
+    function chooseTurnSound(previous) {
+      const available = turnSoundClips.length - (previous < 0 ? 0 : 1);
+      const choice = Math.floor(Math.random() * available);
+      return previous >= 0 && choice >= previous ? choice + 1 : choice;
+    }
+
+    function playTurnSound(ready, volume) {
+      ready?.then(buffer => {
+        if (!buffer || turnSoundContext.state !== 'running') return;
+        const choice = chooseTurnSound(previousTurnSound);
+        const [offset, duration] = turnSoundClips[choice];
+        const player = turnSoundContext.createBufferSource();
+        const level = turnSoundContext.createGain();
+        level.gain.value = volume;
+        player.buffer = buffer;
+        player.connect(level);
+        level.connect(turnSoundContext.destination);
+        player.addEventListener('ended', () => {
+          player.disconnect();
+          level.disconnect();
+        }, { once: true });
+        player.start(0, offset, duration);
+        previousTurnSound = choice;
+      }).catch(() => {});
+    }
+
+    function startTurn(direction, destination = turnIndices(direction).target, bookmark = null) {
+      if (activeTurn || destination < 0 || destination >= faces.length) return;
+      const notebook = mobileLayout.matches;
+      const count = notebook
+        ? Math.abs(destination - position)
+        : Math.abs(rightFaceIndex(destination) - rightFaceIndex()) / 2;
+      const restoreFocus = Boolean(document.activeElement?.matches('.book button[data-turn]:focus-visible'));
+      const animation = { direction, destination, notebook, restoreFocus, bookmark, liftedFaces: new Set() };
+
+      const soundReady = count ? prepareTurnSounds() : null;
+      if (!count || reducedMotion.matches) {
+        playTurnSound(soundReady, 0.65);
+        finishTurn(animation);
+        return;
+      }
+
+      status.textContent = '';
+      animation.spread = measureSpread(notebook);
+      activeTurn = animation;
+      const duration = bookmark ? bookmarkTurnDuration : turnDuration;
+      const frames = [];
+      let started = 0;
+      let nextPosition = position;
+      let nextStart = 0;
+
+      function animate(now) {
+        if (activeTurn !== animation) return;
+
+        if (started < count && now >= nextStart) {
+          const frame = liftSheet(animation, nextPosition, now);
+          frames.push(frame);
+          playTurnSound(soundReady, count > 1 ? 0.32 : 0.65);
+          nextPosition = frame.target;
+          nextStart = now + bookmarkTurnGap;
+          started++;
+          sheet.hidden = false;
+        }
+
+        // Leave the completed pose on screen for one frame before settling it into the stack.
+        while (frames[0]?.complete) {
+          const frame = frames.shift();
+          frame.element.remove();
+          animation.liftedFaces.delete(frame.liftedFace);
+          position = frame.target;
+          if (started === count && !frames.length) {
+            finishTurn(animation);
+            return;
+          }
+          showBook();
+        }
+
+        for (const frame of frames) {
+          const time = Math.min(1, (now - frame.startTime) / duration);
+          drawSheet(frame, 0.5 - Math.cos(Math.PI * time) / 2, animation.spread);
+          frame.complete = time === 1;
+        }
+        requestAnimationFrame(animate);
+      }
+
+      requestAnimationFrame(animate);
+    }
+
+    document.addEventListener('copy', event => event.preventDefault());
+    for (const surface of [book, sheet]) {
+      surface.addEventListener('dragstart', event => event.preventDefault());
+      surface.addEventListener('contextmenu', event => event.preventDefault());
+    }
+
+    book.addEventListener('click', event => {
+      const button = event.target.closest('button[data-turn]');
+      if (button) startTurn(Number(button.dataset.turn));
+      else openBookmark(event);
+    });
+
+    document.addEventListener('keydown', event => {
+      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+        event.preventDefault();
+        startTurn(event.key === 'ArrowRight' ? 1 : -1);
+      }
+    });
+
+    function openBookmark(event) {
+      const tab = event.target.closest('.page-bookmark');
+      if (!tab || activeTurn) return;
+      const index = tab.dataset.sheet === firstEndpaper.sheet.id ? 0
+        : tab.dataset.sheet === lastEndpaper.sheet.id ? faces.length - 1
+        : findFace(tab.dataset.sheet, tab.dataset.side);
+      if (index < 0 || index === position) return;
+      const notebook = mobileLayout.matches;
+      const current = notebook ? position : rightFaceIndex();
+      const destination = notebook ? index : rightFaceIndex(index);
+      startTurn(Math.sign(destination - current), index, tab);
+    }
+
+    let storageRevision = 0;
+    addEventListener('storage', async event => {
+      if (event.key !== BookData.storageKey) return;
+      const revision = ++storageRevision;
+      const nextBook = BookData.load();
+      await BookData.prepareImages(nextBook);
+      if (revision !== storageRevision) return;
+      if (activeTurn) finishTurn(activeTurn);
+      const current = faceAt(position);
+      bookData = nextBook;
+      faces = BookData.faces(bookData);
+      [firstEndpaper, lastEndpaper] = BookData.endpaperFaces(bookData);
+      loadBookmarks();
+      position = Math.max(0, findFace(current.sheet.id, current.side));
+      showBook();
+    });
+
+    addEventListener('resize', () => {
+      layoutBookmarks();
+      if (activeTurn && activeTurn.notebook === mobileLayout.matches) {
+        activeTurn.spread = measureSpread(activeTurn.notebook);
+      }
+    });
+
+    mobileLayout.addEventListener('change', () => {
+      if (activeTurn) finishTurn(activeTurn);
+      else showBook();
+    });
+
+    reducedMotion.addEventListener('change', event => {
+      if (event.matches && activeTurn) finishTurn(activeTurn);
+    });
+  </script>
+</body>
+</html>
