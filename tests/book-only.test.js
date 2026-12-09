@@ -35,6 +35,7 @@ test("the book and authenticated editor are the only pages served", async (t) =>
     const reader = await request("/");
     assert.equal(reader.status, 200);
     assert.match(reader.headers.get("content-security-policy"), /img-src [^;]*blob:/);
+    assert.match(reader.headers.get("content-security-policy"), /script-src 'self' 'unsafe-inline'(?:;|$)/);
     assert.match(await reader.text(), /<title>Crazyland · Book preview<\/title>/);
 
     const assets = [
@@ -72,6 +73,7 @@ test("the book and authenticated editor are the only pages served", async (t) =>
       const response = await request(path);
       assert.equal(response.status, 302);
       assert.equal(response.headers.get("location"), "/login?returnTo=/admin");
+      assert.equal(response.headers.get("cache-control"), "no-store");
     }
 
     let userId = "test-visitor";
@@ -87,6 +89,9 @@ test("the book and authenticated editor are the only pages served", async (t) =>
       userId = id;
       const login = await request("/login?returnTo=/admin");
       assert.equal(login.status, 302);
+      assert.equal(login.headers.get("cache-control"), "no-store");
+      assert.match(login.headers.get("set-cookie"), /; HttpOnly/i);
+      assert.match(login.headers.get("set-cookie"), /; SameSite=Lax/i);
       const discord = new URL(login.headers.get("location"));
       assert.equal(discord.origin, "https://discord.com");
       const state = discord.searchParams.get("state");
@@ -96,7 +101,10 @@ test("the book and authenticated editor are the only pages served", async (t) =>
       });
       assert.equal(callback.status, 302);
       assert.equal(callback.headers.get("location"), "/admin");
-      return callback.headers.get("set-cookie").split(";")[0];
+      assert.equal(callback.headers.get("cache-control"), "no-store");
+      const authenticatedCookie = callback.headers.get("set-cookie").split(";")[0];
+      assert.notEqual(authenticatedCookie, cookie);
+      return authenticatedCookie;
     }
 
     const visitor = await signInAs("test-visitor");
@@ -104,19 +112,86 @@ test("the book and authenticated editor are the only pages served", async (t) =>
     for (const path of editorPaths) {
       const denied = await request(path, { headers: { cookie: visitor } });
       assert.equal(denied.status, 403);
+      assert.equal(denied.headers.get("cache-control"), "no-store");
 
       const allowed = await request(path, { headers: { cookie: admin } });
       assert.equal(allowed.status, 200);
       assert.equal(allowed.headers.get("cache-control"), "no-store");
+      assert.match(allowed.headers.get("content-security-policy"), /script-src 'self'(?:;|$)/);
+      assert.match(allowed.headers.get("content-security-policy"), /frame-ancestors 'none'(?:;|$)/);
       assert.match(await allowed.text(), path === "/admin" ? /id="spread-next"/ : /function selectSpread\(/);
     }
     const oldAdmin = await request("/admin/posts", { headers: { cookie: admin } });
     assert.equal(oldAdmin.status, 404);
+
+    const signedInAt = Date.now();
+    const expiringSession = await signInAs("test-admin");
+    const headers = { cookie: expiringSession };
+    const hour = 60 * 60 * 1000;
+    let now = signedInAt + 12 * hour;
+    const clock = t.mock.method(Date, "now", () => now);
+    try {
+      assert.equal((await request("/admin", { headers })).status, 200);
+      now = signedInAt + 25 * hour;
+      const expired = await request("/admin", { headers });
+      assert.equal(expired.status, 302);
+      assert.equal(expired.headers.get("location"), "/login?returnTo=/admin");
+    } finally {
+      clock.mock.restore();
+    }
+
+    const crossSiteLogout = await request("/logout", {
+      method: "POST", headers: { cookie: admin, origin: "https://example.test" }
+    });
+    assert.equal(crossSiteLogout.status, 403);
+    assert.equal(crossSiteLogout.headers.get("cache-control"), "no-store");
 
     const logout = await request("/logout", { method: "POST", headers: { cookie: admin, origin } });
     assert.equal(logout.status, 302);
     assert.equal(logout.headers.get("location"), "/");
     const signedOut = await request("/admin", { headers: { cookie: admin } });
     assert.equal(signedOut.status, 302);
+  });
+
+  await t.test("Discord state expires and login failures use a generic message", async (t) => {
+    let calls = 0;
+    t.mock.method(globalThis, "fetch", async () => {
+      calls++;
+      throw new Error("internal test marker");
+    });
+
+    const beginLogin = async () => {
+      const response = await request("/login?returnTo=/admin");
+      assert.equal(response.status, 302);
+      return {
+        headers: { cookie: response.headers.get("set-cookie").split(";")[0] },
+        state: new URL(response.headers.get("location")).searchParams.get("state")
+      };
+    };
+    const expired = await beginLogin();
+    const later = Date.now() + 11 * 60 * 1000;
+    const clock = t.mock.method(Date, "now", () => later);
+    try {
+      const response = await request("/auth/discord/callback?code=mock&state=" + expired.state, {
+        headers: expired.headers
+      });
+      assert.equal(response.status, 400);
+      assert.equal(calls, 0);
+    } finally {
+      clock.mock.restore();
+    }
+
+    const fresh = await beginLogin();
+    const response = await request("/auth/discord/callback?code=mock&state=" + fresh.state, {
+      headers: fresh.headers
+    });
+    assert.equal(response.status, 503);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    assert.doesNotMatch(await response.text(), /internal test marker/);
+    const replay = await request("/auth/discord/callback?code=mock&state=" + fresh.state, {
+      headers: fresh.headers
+    });
+    assert.equal(replay.status, 400);
+    assert.equal(calls, 1);
   });
 });
