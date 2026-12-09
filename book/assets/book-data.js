@@ -1,6 +1,7 @@
 (() => {
   'use strict';
-  const storageKey = 'crazyland-book-preview-v1';
+  const publishedKey = 'crazyland-book-published-revision';
+  const draftKey = 'crazyland-book-unsaved-draft';
   const paper = {
     original: { src: '/book-assets/paper-original.png', alt: 'Parchment with a worn, rounded upper corner' },
     torn: { src: '/book-assets/paper-torn.png', alt: 'Parchment with a torn upper edge' }
@@ -27,25 +28,7 @@
     return book;
   }
 
-  function load() {
-    try {
-      const saved = JSON.parse(localStorage.getItem(storageKey));
-      if (saved?.sheets?.length) {
-        saved.sheets.forEach((sheet, index) => {
-          sheet.paperFlipped ??= paperFlippedAt(index);
-        });
-        return withEndpapers(saved);
-      }
-      if (saved?.pages?.length) {
-        return withEndpapers({
-          sheets: saved.pages.map(({ id, title, design, text, bookmarks, strokes }, index) => ({
-            id, title, design, paperFlipped: paperFlippedAt(index), front: { text, bookmarks, strokes }, back: newSide()
-          }))
-        });
-      }
-    } catch (error) {
-      console.warn('Could not read the saved book.', error);
-    }
+  function newBook() {
     const first = newSheet('Sheet 1');
     const second = newSheet('Sheet 2', 'torn', 1);
     first.id = 'page-1';
@@ -53,8 +36,28 @@
     return withEndpapers({ sheets: [first, second] });
   }
 
-  function save(book) {
-    localStorage.setItem(storageKey, JSON.stringify(book));
+  async function bookRequest(path, options) {
+    const response = await fetch(path, options);
+    if (!response.ok) {
+      const error = new Error('Book request failed.');
+      error.status = response.status;
+      throw error;
+    }
+    return response;
+  }
+
+  async function fetchBook(editor = false) {
+    const response = await bookRequest(editor ? '/api/admin/book' : '/api/book');
+    return response.json();
+  }
+
+  async function saveBook(body) {
+    const response = await bookRequest('/api/admin/book', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body
+    });
+    return response.json();
   }
 
   function layers(content) {
@@ -68,48 +71,35 @@
     return layer.id === 'ink' ? content.strokes : layer.strokes;
   }
 
-  let imageDatabase;
   const imageURLs = new Map();
-
-  function openImageDatabase() {
-    imageDatabase ??= new Promise((resolve, reject) => {
-      const request = indexedDB.open('crazyland-book-images', 1);
-      request.onupgradeneeded = () => request.result.createObjectStore('images');
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error);
-    }).catch(error => {
-      imageDatabase = undefined;
-      throw error;
-    });
-    return imageDatabase;
-  }
+  const imageLoads = new Map();
 
   async function storeImage(id, image) {
-    const db = await openImageDatabase();
-    await new Promise((resolve, reject) => {
-      const transaction = db.transaction('images', 'readwrite');
-      transaction.objectStore('images').put(image, id);
-      transaction.oncomplete = resolve;
-      transaction.onabort = () => reject(transaction.error);
+    await bookRequest('/api/admin/book/images/' + encodeURIComponent(id), {
+      method: 'PUT',
+      headers: { 'Content-Type': image.type },
+      body: image
     });
     imageURLs.set(id, URL.createObjectURL(image));
   }
 
-  async function loadImage(id) {
+  async function loadImage(id, editor) {
     if (imageURLs.has(id)) return;
-    const db = await openImageDatabase();
-    const image = await new Promise((resolve, reject) => {
-      const request = db.transaction('images').objectStore('images').get(id);
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error);
-    });
-    if (image && !imageURLs.has(id)) imageURLs.set(id, URL.createObjectURL(image));
+    if (!imageLoads.has(id)) {
+      const base = editor ? '/api/admin/book/images/' : '/api/book/images/';
+      const loading = bookRequest(base + encodeURIComponent(id))
+        .then(response => response.blob())
+        .then(image => imageURLs.set(id, URL.createObjectURL(image)))
+        .finally(() => imageLoads.delete(id));
+      imageLoads.set(id, loading);
+    }
+    return imageLoads.get(id);
   }
 
-  async function prepareImages(book) {
+  async function prepareImages(book, editor = false) {
     const ids = [...endpaperFaces(book), ...faces(book)].flatMap(({ content }) =>
       (content.layers ?? []).filter(layer => layer.type === 'image').map(layer => layer.id));
-    await Promise.allSettled(ids.map(loadImage));
+    await Promise.allSettled(ids.map(id => loadImage(id, editor)));
   }
 
   function placeImage(mark, layer) {
@@ -118,7 +108,7 @@
     mark.style.width = (layer.width * layer.scale * 100) + '%';
   }
 
-  function imageMark(layer) {
+  function imageMark(layer, editor = false) {
     const mark = document.createElement('div');
     mark.className = 'paper-image';
     const image = document.createElement('img');
@@ -127,7 +117,7 @@
     image.style.aspectRatio = layer.aspect;
     const url = imageURLs.get(layer.id);
     if (url) image.src = url;
-    else loadImage(layer.id).then(() => {
+    else loadImage(layer.id, editor).then(() => {
       if (imageURLs.has(layer.id)) image.src = imageURLs.get(layer.id);
     }).catch(() => {});
     mark.append(image);
@@ -436,7 +426,7 @@
     tab.style.setProperty('--bookmark-fold', fold);
   }
 
-  window.BookData = { storageKey, paper, arrowArt, newSheet, faces, endpaperFaces, load, save, drawInk, textMark, bookmarkMark, bookmarkColor, bookmarkProtrusion, bookmarkSymbolLayout, drawBookmarkSymbol, traceSelection,
+  window.BookData = { publishedKey, draftKey, paper, arrowArt, newBook, newSheet, faces, endpaperFaces, fetchBook, saveBook, drawInk, textMark, bookmarkMark, bookmarkColor, bookmarkProtrusion, bookmarkSymbolLayout, drawBookmarkSymbol, traceSelection,
     rightFaceIndex, openSpread, drawPaperArt, bookBackdrop, setEndpaperBacking, bookmarkInset, bookmarkSlots,
     bookmarkPlacement, placeBookmark, layers, layerStrokes, storeImage, prepareImages, placeImage, imageMark };
 })();

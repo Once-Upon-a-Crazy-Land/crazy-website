@@ -205,7 +205,13 @@
     let previousTurnSound = -1;
     const inkImages = new WeakMap();
     const layerFaces = new WeakMap();
-    let bookData = BookData.load();
+    const savedBook = await BookData.fetchBook().catch(() => null);
+    if (!savedBook) {
+      status.classList.remove('sr-only');
+      status.textContent = 'The shared book is unavailable. Reload to try again.';
+    }
+    let publishedRevision = savedBook?.revision;
+    let bookData = savedBook?.book ?? BookData.newBook();
     let faces = BookData.faces(bookData);
     let [firstEndpaper, lastEndpaper] = BookData.endpaperFaces(bookData);
     let bookmarks = [];
@@ -723,13 +729,16 @@
 
     let storageRevision = 0;
     addEventListener('storage', async event => {
-      if (event.key !== BookData.storageKey) return;
+      if (event.key !== BookData.publishedKey) return;
       const revision = ++storageRevision;
-      const nextBook = BookData.load();
+      const saved = await BookData.fetchBook().catch(() => null);
+      if (!saved || saved.revision === publishedRevision || !saved.book) return;
+      const nextBook = saved.book;
       await BookData.prepareImages(nextBook);
       if (revision !== storageRevision) return;
       if (activeTurn) finishTurn(activeTurn);
       const current = faceAt(position);
+      publishedRevision = saved.revision;
       bookData = nextBook;
       faces = BookData.faces(bookData);
       [firstEndpaper, lastEndpaper] = BookData.endpaperFaces(bookData);

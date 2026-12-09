@@ -123,7 +123,7 @@ app.use(
 );
 
 app.use(
-  ["/admin", "/login", "/auth/discord/callback", "/logout"],
+  ["/admin", "/api/book", "/api/admin/book", "/login", "/auth/discord/callback", "/logout"],
   (req, res, next) => {
     res.set("Cache-Control", "no-store");
     next();
@@ -148,9 +148,6 @@ app.use(
     }
   })
 );
-
-app.use(express.json());
-app.use(express.urlencoded({ extended: false }));
 
 function getRequestOrigin(req) {
   return `${req.protocol}://${req.get("host")}`;
@@ -779,11 +776,239 @@ app.post("/logout", (req, res) => {
 app.use("/book-assets", express.static(path.join(bookDir, "assets"), { index: false, redirect: false }));
 app.get("/", (req, res) => res.sendFile(path.join(bookDir, "book-turn.html")));
 app.get("/admin", ensureConfigured, requireAdmin, (req, res) => {
-  res.sendFile(path.join(bookDir, "admin.html"));
+  res.set("Referrer-Policy", "same-origin").sendFile(path.join(bookDir, "admin.html"));
 });
 app.get("/admin/book-editor.js", ensureConfigured, requireAdmin, (req, res) => {
   res.sendFile(path.join(bookDir, "admin.js"));
 });
+
+const bookImageId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const bookFiles = path.join(uploadsDir, "book");
+const bookImages = path.join(bookFiles, "images");
+const bookFile = path.join(bookFiles, "book.json");
+const imageSignatures = {
+  "image/png": (bytes) => bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])),
+  "image/jpeg": (bytes) => bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255,
+  "image/gif": (bytes) => ["GIF87a", "GIF89a"].includes(bytes.toString("ascii", 0, 6)),
+  "image/webp": (bytes) => bytes.toString("ascii", 0, 4) === "RIFF" && bytes.toString("ascii", 8, 12) === "WEBP",
+  "image/avif": (bytes) => bytes.toString("ascii", 4, 8) === "ftyp" &&
+    /avif|avis/.test(bytes.toString("ascii", 8, 64))
+};
+
+function bookImageType(bytes) {
+  return Object.keys(imageSignatures).find((type) => imageSignatures[type](bytes));
+}
+
+function shortString(value, maxLength) {
+  return typeof value === "string" && value.length <= maxLength;
+}
+
+function isDrawingPoint(point) {
+  return Array.isArray(point) && point.length >= 2 && point.length <= 3 &&
+    point.every((coordinate) => Number.isFinite(coordinate) && Math.abs(coordinate) <= 16);
+}
+
+function isBookStroke(stroke) {
+  if (stroke?.move) {
+    return Array.isArray(stroke.move.polygon) && stroke.move.polygon.length >= 3 &&
+      stroke.move.polygon.every(isDrawingPoint) && isDrawingPoint(stroke.move.offset);
+  }
+  return Array.isArray(stroke?.points) && stroke.points.every(isDrawingPoint);
+}
+
+function isBookBookmark(bookmark) {
+  return shortString(bookmark?.id, 80) && shortString(bookmark.label, 150) &&
+    ["left", "right", "top", "bottom"].includes(bookmark.edge) && Number.isFinite(bookmark.position) &&
+    (bookmark.symbol === undefined || (Array.isArray(bookmark.symbol) &&
+      bookmark.symbol.every((stroke) => Array.isArray(stroke) ? stroke.every(isDrawingPoint) : isBookStroke(stroke))));
+}
+
+function isBookLayer(layer) {
+  if (!shortString(layer?.id, 80) || !shortString(layer.name, 70) || typeof layer.visible !== "boolean") return false;
+  if (layer.id === "ink") return layer.type === "ink";
+  if (layer.id === "text") return layer.type === "text";
+  if (layer.type === "ink") return Array.isArray(layer.strokes) && layer.strokes.every(isBookStroke);
+  return layer.type === "image" && bookImageId.test(layer.id) &&
+    [layer.x, layer.y, layer.width, layer.aspect, layer.scale].every(Number.isFinite) &&
+    layer.width > 0 && layer.width <= 1 && layer.aspect > 0 && layer.scale >= 0.1 && layer.scale <= 3;
+}
+
+function isBookSide(side) {
+  if (!shortString(side?.text?.value, 2500) || ![side.text.x, side.text.y, side.text.size].every(Number.isFinite) ||
+      !Array.isArray(side.strokes) || !side.strokes.every(isBookStroke) ||
+      !Array.isArray(side.bookmarks) || !side.bookmarks.every(isBookBookmark)) return false;
+  const { layers } = side;
+  return layers === undefined || (Array.isArray(layers) && layers.every(isBookLayer) &&
+    new Set(layers.map((layer) => layer.id)).size === layers.length &&
+    layers.some((layer) => layer.id === "ink") && layers.some((layer) => layer.id === "text"));
+}
+
+function validBook(book) {
+  const validSheet = (sheet) => shortString(sheet?.id, 80) && shortString(sheet.title, 70) &&
+    ["original", "torn"].includes(sheet.design) && isBookSide(sheet.front);
+  const { first, last } = book?.endpapers ?? {};
+  return Array.isArray(book?.sheets) && book.sheets.length > 0 &&
+    book.sheets.every((sheet) => validSheet(sheet) && isBookSide(sheet.back)) &&
+    validSheet(first) && first.endpaper === "first" && validSheet(last) && last.endpaper === "last" &&
+    new Set([first.id, last.id, ...book.sheets.map((sheet) => sheet.id)]).size === book.sheets.length + 2;
+}
+
+function bookImageIds(book) {
+  if (!book) return new Set();
+  const sides = [book.endpapers.first.front, book.endpapers.last.front,
+    ...book.sheets.flatMap(({ front, back }) => [front, back])];
+  return new Set(sides.flatMap(({ layers = [] }) =>
+    layers.filter((layer) => layer.type === "image").map((layer) => layer.id)));
+}
+
+function publicBook(book) {
+  if (!book) return null;
+  const side = ({ text, strokes, bookmarks, layers }) => {
+    if (!layers) return { text, strokes, bookmarks };
+    const visible = layers.filter((layer) => layer.visible);
+    return {
+      text: visible.some((layer) => layer.id === "text") ? text : { ...text, value: "" },
+      strokes: visible.some((layer) => layer.id === "ink") ? strokes : [],
+      bookmarks,
+      layers: visible
+    };
+  };
+  const sheet = ({ id, title, design, paperFlipped, endpaper, front, back }) => ({
+    id, title, design, paperFlipped, endpaper, front: side(front), ...(back && { back: side(back) })
+  });
+  return {
+    sheets: book.sheets.map(sheet),
+    endpapers: { first: sheet(book.endpapers.first), last: sheet(book.endpapers.last) }
+  };
+}
+
+function bookSnapshot(revision, book) {
+  const published = publicBook(book);
+  return { revision, book, published, visibleImages: bookImageIds(published) };
+}
+
+let bookState;
+let bookWrites = Promise.resolve();
+async function readSharedBook() {
+  bookState ??= fs.readFile(bookFile, "utf8").then((source) => {
+    const { revision, book } = JSON.parse(source);
+    if (!validBook(book)) throw new Error("Stored book is invalid");
+    return bookSnapshot(revision, book);
+  }).catch((error) => {
+    if (error.code === "ENOENT") return bookSnapshot(null, null);
+    bookState = undefined;
+    throw error;
+  });
+  return bookState;
+}
+
+function queueBookWrite(change) {
+  const write = bookWrites.then(change);
+  bookWrites = write.catch(() => {});
+  return write;
+}
+
+async function writeBookFile(filename, data) {
+  const directory = path.dirname(filename);
+  await fs.mkdir(directory, { recursive: true });
+  const temporary = path.join(directory, crypto.randomUUID() + ".tmp");
+  try {
+    await fs.writeFile(temporary, data);
+    await fs.rename(temporary, filename);
+  } finally {
+    await fs.rm(temporary, { force: true });
+  }
+}
+
+function saveSharedBook({ revision, updateId, book }) {
+  return queueBookWrite(async () => {
+    const current = await readSharedBook();
+    if (current.revision === updateId) return { status: 200, revision: updateId };
+    if (current.revision !== revision) return { status: 409, error: "A newer version of the book is saved." };
+    try {
+      await Promise.all([...bookImageIds(book)].map((id) => fs.access(path.join(bookImages, id))));
+    } catch (error) {
+      if (error.code === "ENOENT") return { status: 400, error: "A book image is missing." };
+      throw error;
+    }
+    await writeBookFile(bookFile, JSON.stringify({ revision: updateId, book }));
+    bookState = Promise.resolve(bookSnapshot(updateId, book));
+    return { status: 200, revision: updateId };
+  });
+}
+
+function storeSharedBookImage(id, image) {
+  const imagePath = path.join(bookImages, id);
+  return queueBookWrite(async () => {
+    try {
+      return image.equals(await fs.readFile(imagePath));
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+    await writeBookFile(imagePath, image);
+    return true;
+  });
+}
+
+async function sendBookImage(req, res, next) {
+  const { id } = req.params;
+  if (!bookImageId.test(id)) return res.sendStatus(404);
+  const imagePath = path.join(bookImages, id);
+  try {
+    const file = await fs.open(imagePath, "r");
+    const header = Buffer.alloc(64);
+    try {
+      await file.read(header, 0, header.length, 0);
+    } finally {
+      await file.close();
+    }
+    const type = bookImageType(header);
+    if (!type) return res.sendStatus(404);
+    res.type(type).sendFile(imagePath, (error) => {
+      if (error) next(error);
+    });
+  } catch (error) {
+    if (error.code === "ENOENT") return res.sendStatus(404);
+    throw error;
+  }
+}
+
+app.get("/api/book", async (req, res) => {
+  const { revision, published } = await readSharedBook();
+  res.json({ revision, book: published });
+});
+app.get("/api/book/images/:id", async (req, res, next) => {
+  const { visibleImages } = await readSharedBook();
+  if (!visibleImages.has(req.params.id)) return res.sendStatus(404);
+  return sendBookImage(req, res, next);
+});
+app.get("/api/admin/book", ensureConfigured, requireAdmin, async (req, res) => {
+  const { revision, book } = await readSharedBook();
+  res.json({ revision, book });
+});
+app.put("/api/admin/book", ensureConfigured, requireAdmin, express.json({ limit: "16mb" }), async (req, res) => {
+  const { revision, updateId, book } = req.body ?? {};
+  if ((revision !== null && (typeof revision !== "string" || !bookImageId.test(revision))) ||
+      typeof updateId !== "string" || !bookImageId.test(updateId) || !validBook(book)) {
+    return res.status(400).json({ error: "Invalid book data." });
+  }
+  const { status, ...result } = await saveSharedBook({ revision, updateId, book });
+  res.status(status).json(result);
+});
+app.get("/api/admin/book/images/:id", ensureConfigured, requireAdmin, sendBookImage);
+app.put("/api/admin/book/images/:id", ensureConfigured, requireAdmin,
+  express.raw({ type: Object.keys(imageSignatures), limit: "32mb" }), async (req, res) => {
+    const { id } = req.params;
+    const type = Buffer.isBuffer(req.body) && bookImageType(req.body);
+    if (!bookImageId.test(id) || !type || !req.is(type)) {
+      return res.status(400).json({ error: "Invalid book image." });
+    }
+    if (!await storeSharedBookImage(id, req.body)) {
+      return res.status(409).json({ error: "This image identifier is already in use." });
+    }
+    res.sendStatus(204);
+  }
+);
 
 // End the book-only routing table before the archived website routes below.
 app.use((req, res) => res.sendStatus(404));
