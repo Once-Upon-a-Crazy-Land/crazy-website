@@ -1,12 +1,20 @@
 :root { --page-ratio: calc(650 / 900); }
 
+@font-face {
+  font-family: "BATMOS";
+  src: url("/book-assets/BATMOS.TTF") format("truetype");
+  font-display: swap;
+}
+
 .paper-text {
   position: absolute;
   z-index: 1;
   width: 73%;
   margin: 0;
-  color: #382412;
-  font: normal calc(var(--text-size) * 100cqw / 650)/1.44 Georgia, serif;
+  color: rgb(65 36 18 / 91%);
+  font: normal calc(var(--text-size) * 100cqw / 650)/1.5 "BATMOS", "Segoe Print", cursive;
+  transform: rotate(-0.45deg);
+  transform-origin: top left;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   pointer-events: none;
@@ -60,23 +68,6 @@
   height: 100%;
   filter: var(--bookmark-tint, none);
   pointer-events: none;
-}
-
-.page-bookmark .bookmark-symbol {
-  left: auto;
-  width: calc(100% * var(--bookmark-length));
-  /* Cancel the paper's length scale so the ink keeps its proportions. */
-  transform: scaleX(calc(1 / var(--bookmark-length)));
-  transform-origin: right center;
-  object-fit: contain;
-  object-position: right center;
-}
-
-.page-stage .bookmark-left .bookmark-symbol {
-  right: auto;
-  left: 0;
-  transform-origin: left center;
-  object-position: left center;
 }
 
 .bookmark-left, .bookmark-right {
@@ -236,13 +227,18 @@
       transform-origin: var(--bookmark-covered) center;
       z-index: 0;
       border: 0;
-      min-width: 36px;
-      max-width: clamp(36px, 10vw, 75px);
+      width: clamp(43px, 6vw, 54px);
+      min-width: 0;
+      max-width: none;
+      min-height: 0;
+      aspect-ratio: 50 / 23;
+      padding: 0;
       color: transparent;
       font-size: clamp(9px, 1.65vw, 12px);
     }
 
-    .book .page-bookmark[data-covered="false"] { z-index: 2; }
+    /* A higher paper layer can cover the tab without moving it behind its own page. */
+    .book .page-bookmark[data-on-own-face="true"] { z-index: 2; }
     .book .page-bookmark[data-covered="true"] { pointer-events: none; }
     .book .page-bookmark[data-covered="true"]::after {
       position: absolute;

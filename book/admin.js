@@ -10,12 +10,9 @@ const bookmarkCanvas = byId('bookmark-ink');
 const spreadElement = document.querySelector('.editor-spread');
 const views = ['left', 'right'].map(position => {
   const stage = spreadElement.querySelector('.page-' + position);
-  const textControls = byId(position + '-text-controls');
   return {
     position,
     stage,
-    textControls,
-    textFields: [...textControls.querySelectorAll('[data-text]')],
     paper: stage.querySelector('.page-art'),
     artwork: stage.querySelector('.page-artwork'),
     layerNodes: new Map(),
@@ -192,8 +189,11 @@ function renderBookmarkDrawing() {
   const selected = bookmark();
   if (!selected) return;
 
-  const layout = BookData.bookmarkSymbolLayout(selected);
+  const layout = bookmarkStroke ?? BookData.bookmarkSymbolLayout(selected);
   bookmarkPreview.dataset.edge = selected.edge;
+  const fold = activeView.position === 'left' ? -1 : 1;
+  bookmarkPreview.dataset.fold = String(fold);
+  bookmarkPreview.style.setProperty('--preview-fold', fold);
   bookmarkPreview.style.setProperty('--bookmark-length', layout.length);
   byId('bookmark-art').dataset.color = BookData.bookmarkColor(selected);
   const symbol = previewStrokes(selected.symbol ??= [], bookmarkCanvas);
@@ -217,7 +217,6 @@ function renderBookmarkFields() {
 
   fillPicker(bookmarkPicker, page().bookmarks, bookmarkId, (item, index) => item.label.trim() || `Bookmark ${index + 1}`);
   byId('bookmark-color').value = BookData.bookmarkColor(selected);
-  byId('bookmark-position').value = Math.round(selected.position * 100);
   renderBookmarkSize(selected);
   renderBookmarkDrawing();
 }
@@ -458,15 +457,21 @@ function renderSpread() {
     arrows.replaceChildren();
     if (!face.sheet.endpaper) {
       const index = openedSpread.rightIndex - Number(position === 'left');
-      const turn = document.createElement('span');
+      const turn = document.createElement('button');
+      turn.type = 'button';
       turn.className = 'turn ' + (position === 'left' ? 'turn-back' : 'turn-forward');
+      turn.setAttribute('aria-label', position === 'left' ? 'Previous spread' : 'Next spread');
+      turn.addEventListener('click', event => {
+        const keyboard = event.detail === 0;
+        selectSpread(openedSpread.rightIndex + (position === 'left' ? -2 : 2));
+        if (keyboard) (arrows.querySelector('.turn') ?? spreadElement.querySelector('.turn'))?.focus();
+      });
       turn.style.setProperty('--arrow-art', 'url("' + BookData.arrowArt[index % BookData.arrowArt.length] + '")');
       const arrow = document.createElement('span');
       arrow.className = 'arrow';
       turn.append(arrow);
       arrows.append(turn);
     }
-    syncTextFields(view);
     renderArtwork(view);
   }
   renderMarks();
@@ -500,26 +505,22 @@ function renderMarks() {
   highlightBookmark();
 }
 
-function syncTextFields(view) {
-  const { text } = openedSpread[view.position].content;
-  for (const field of view.textFields) {
-    const key = field.dataset.text;
-    field.value = key === 'x' || key === 'y' ? Math.round(text[key] * 100) : text[key];
-  }
-}
-
 function activatePage(view) {
   if (view === activeView) return true;
   if (gesture || bookmarkStroke || lassoGesture) return false;
+  setActivePage(view);
+  return true;
+}
+
+function setActivePage(view, selectedBookmark = '') {
   clearLasso();
   activeView = view;
   const face = openedSpread[view.position];
   sheetId = face.sheet.id;
   side = face.side;
-  bookmarkId = '';
-  drawingSurface = 'page';
+  bookmarkId = selectedBookmark;
+  drawingSurface = selectedBookmark ? 'bookmark' : 'page';
   renderPageSettings();
-  return true;
 }
 
 function renderPage() {
@@ -617,10 +618,9 @@ for (const surface of [...views.map(view => view.stage), bookmarkCanvas]) {
 function collectInk(points, surface, event, bookmarkDrawing) {
   const rect = surface.getBoundingClientRect();
   const samples = event.getCoalescedEvents?.();
-  const edge = bookmarkDrawing?.edge;
   for (const sample of samples?.length ? samples : [event]) {
-    const [x, y] = surfacePoint(rect, sample);
-    const point = edge === 'top' ? [1 - y, x] : edge === 'bottom' ? [y, 1 - x] : [x, y];
+    const position = surfacePoint(rect, sample);
+    const point = bookmarkDrawing ? bookmarkPoint(position) : position;
     if (bookmarkDrawing) {
       const { length, scale } = bookmarkDrawing;
       point[0] = 1 + (point[0] - 1) * length / scale;
@@ -642,11 +642,16 @@ function scheduleDraw(render) {
   pendingDraws.add(render);
 }
 
-function lassoPoint(surface, event) {
-  const [x, y] = surfacePoint(surface.getBoundingClientRect(), event);
-  if (surface === bookmarkCanvas && bookmarkPreview.dataset.edge === 'top') return [1 - y, x];
-  if (surface === bookmarkCanvas && bookmarkPreview.dataset.edge === 'bottom') return [y, 1 - x];
+function bookmarkPoint([x, y]) {
+  if (bookmarkPreview.dataset.fold === '-1') x = 1 - x;
+  if (bookmarkPreview.dataset.edge === 'top') return [1 - y, x];
+  if (bookmarkPreview.dataset.edge === 'bottom') return [y, 1 - x];
   return [x, y];
+}
+
+function lassoPoint(surface, event) {
+  const position = surfacePoint(surface.getBoundingClientRect(), event);
+  return surface === bookmarkCanvas ? bookmarkPoint(position) : position;
 }
 
 function lassoBounds(polygon) {
@@ -713,6 +718,7 @@ function clearLasso() {
 
 function bindLasso(surface, outline, view) {
   surface.addEventListener('pointerdown', event => {
+    if (event.target.closest('.turn')) return;
     if (tool !== 'lasso' || isPenEraser(event)) return;
     if (event.button !== 0 || gesture || bookmarkStroke || lassoGesture || isIgnoredTouch(event)) return;
     if (view ? !activatePage(view) : !bookmark()) return;
@@ -838,12 +844,52 @@ function flushArtwork() {
   pendingArtwork.clear();
 }
 
+function transferBookmark(drag, destination) {
+  const current = contentFor(drag.view).bookmarks;
+  const target = contentFor(destination).bookmarks;
+  current.splice(current.indexOf(drag.item), 1);
+  const index = destination === drag.source ? drag.index : target.length;
+  target.splice(index, 0, drag.item);
+  drag.view = destination;
+  setActivePage(destination, drag.item.id);
+}
+
+function dragBookmark(drag, event) {
+  const [left, right] = views;
+  const leftRect = left.stage.getBoundingClientRect();
+  const rightRect = right.stage.getBoundingClientRect();
+  const onLeft = event.clientX < (leftRect.right + rightRect.left) / 2;
+  const destination = onLeft ? left : right;
+  const [x, y] = surfacePoint(onLeft ? leftRect : rightRect, event);
+  const outer = onLeft ? ['left', x, y] : ['right', 1 - x, y];
+  const across = onLeft ? 1 - x : x;
+  const sides = [outer, ['top', y, across], ['bottom', 1 - y, across]];
+  const [edge, , position] = sides.reduce((nearest, side) => side[1] < nearest[1] ? side : nearest);
+  Object.assign(drag.item, { edge, position: clamp(position, 0.1, 0.9) });
+  if (destination !== drag.view) transferBookmark(drag, destination);
+  renderBookmarkSize(drag.item);
+  renderBookmarkDrawing();
+  renderMarks();
+}
+
+function finishBookmarkDrag(drag, canceled) {
+  if (canceled) {
+    Object.assign(drag.item, drag.original);
+    if (drag.view !== drag.source) transferBookmark(drag, drag.source);
+    renderBookmarkFields();
+    renderMarks();
+    return;
+  }
+  save(drag.view === drag.source ? 'Bookmark position saved.' : 'Bookmark moved to the facing page.');
+}
+
 function bindPageStage(view) {
   const { stage, marks, outline } = view;
   const redraw = () => renderInk(view);
   bindLasso(stage, outline, view);
 
   stage.addEventListener('pointerdown', event => {
+    if (event.target.closest('.turn')) return;
     const penEraser = isPenEraser(event);
     if (gesture || bookmarkStroke || lassoGesture || isIgnoredTouch(event) || (event.button !== 0 && !penEraser)) return;
     if (!activatePage(view)) return;
@@ -854,7 +900,11 @@ function bindPageStage(view) {
     if (!tab) drawingSurface = 'page';
     if (tab && !penEraser) {
       selectBookmark(tab.dataset.bookmark);
-      gesture = { pointer: event.pointerId, kind: 'bookmark', item: bookmark() };
+      const item = bookmark();
+      gesture = {
+        pointer: event.pointerId, kind: 'bookmark', item, source: view, view,
+        index: page().bookmarks.indexOf(item), original: { edge: item.edge, position: item.position }
+      };
     } else if (image && tool === 'select' && !penEraser) {
       startImageDrag(view, image, event);
     } else if (tool === 'pen' || tool === 'eraser' || penEraser) {
@@ -890,27 +940,19 @@ function bindPageStage(view) {
       scheduleDraw(redraw);
       return;
     }
+    if (gesture.kind === 'bookmark') {
+      dragBookmark(gesture, event);
+      return;
+    }
 
     const rect = stage.getBoundingClientRect();
     const [x, y] = surfacePoint(rect, event);
-    if (gesture.kind === 'bookmark') {
-      const onLeft = view.position === 'left';
-      const outer = onLeft ? ['left', x, y] : ['right', 1 - x, y];
-      const across = onLeft ? 1 - x : x;
-      const sides = [outer, ['top', y, across], ['bottom', 1 - y, across]];
-      const [edge, , position] = sides.reduce((nearest, side) => side[1] < nearest[1] ? side : nearest);
-      Object.assign(gesture.item, { edge, position: clamp(position, 0.1, 0.9) });
-      renderBookmarkSize(gesture.item);
-      renderBookmarkDrawing();
-      byId('bookmark-position').value = Math.round(gesture.item.position * 100);
-      renderMarks();
-    } else if (gesture.kind === 'imageMove' || gesture.kind === 'imageZoom') {
+    if (gesture.kind === 'imageMove' || gesture.kind === 'imageZoom') {
       dragImage(gesture, x, y, rect);
     } else {
       const text = page().text;
       text.x = clamp(x - gesture.offsetX, 0.05, 0.25);
       text.y = clamp(y - gesture.offsetY, 0.05, 0.85);
-      syncTextFields(view);
       renderText(view);
     }
   });
@@ -922,8 +964,10 @@ function bindPageStage(view) {
       gesture = null;
       if (finished.kind === 'imageMove' || finished.kind === 'imageZoom') {
         finishImageDrag(finished, eventName !== 'pointerup');
+      } else if (finished.kind === 'bookmark') {
+        finishBookmarkDrag(finished, eventName !== 'pointerup');
       } else {
-        const message = { ink: 'Drawing saved.', bookmark: 'Bookmark position saved.', text: 'Text position saved.' };
+        const message = { ink: 'Drawing saved.', text: 'Text position saved.' };
         save(message[finished.kind]);
       }
       flushArtwork();
@@ -934,6 +978,12 @@ function bindPageStage(view) {
     if (isIgnoredTouch(event)) return;
     const tab = event.target.closest('.page-bookmark');
     if (tab && activatePage(view)) selectBookmark(tab.dataset.bookmark);
+  });
+
+  stage.addEventListener('dblclick', event => {
+    if (tool !== 'select') return;
+    const text = document.elementFromPoint(event.clientX, event.clientY)?.closest('.editor-text');
+    if (text && stage.contains(text)) openTextEditor(view);
   });
 }
 
@@ -1040,20 +1090,38 @@ document.addEventListener('keydown', event => {
   setTool(toolShortcut[key], key === 'l' ? drawingSurface : 'page');
 });
 
-for (const view of views) {
-  view.textControls.addEventListener('focusin', () => {
-    if (activatePage(view)) drawingSurface = 'page';
-  });
-  for (const field of view.textFields) {
-    field.addEventListener('input', () => {
-      const key = field.dataset.text;
-      const { text } = openedSpread[view.position].content;
-      text[key] = key === 'value' ? field.value : Number(field.value) / (key === 'size' ? 1 : 100);
-      renderText(view);
-      save();
-    });
-  }
+const textDialog = byId('text-dialog');
+const textInput = byId('book-text');
+const textSizeInput = byId('book-text-size');
+
+function openTextEditor(view) {
+  if (gesture || bookmarkStroke || lassoGesture || textDialog.open || !activatePage(view)) return;
+  const { text } = contentFor(view);
+  const pageName = view.position === 'left' ? 'left page' : 'right page';
+  byId('text-dialog-title').textContent = (text.value ? 'Edit text on ' : 'Add text to ') + pageName;
+  textInput.value = text.value;
+  textSizeInput.value = text.value ? text.size : textSizeInput.defaultValue;
+  textDialog.showModal();
+  textInput.focus();
 }
+
+byId('add-text').addEventListener('click', () => openTextEditor(activeView));
+byId('text-form').addEventListener('submit', event => {
+  if (event.submitter?.value !== 'save') return;
+  const content = contentFor(activeView);
+  const { text } = content;
+  const addingText = !text.value && Boolean(textInput.value);
+  text.value = textInput.value;
+  text.size = textSizeInput.valueAsNumber;
+  if (addingText) {
+    BookData.layers(content).find(layer => layer.id === 'text').visible = true;
+    renderArtwork(activeView);
+    renderLayerSettings();
+  } else {
+    renderText(activeView);
+  }
+  save('Page text saved.');
+});
 
 layerPicker.addEventListener('change', () => {
   if (gesture || bookmarkStroke || lassoGesture) return;
@@ -1121,21 +1189,38 @@ bookmarkPicker.addEventListener('change', () => selectBookmark(bookmarkPicker.va
 const bookmarkFields = {
   'bookmark-color': 'color',
   'bookmark-length': 'length',
-  'bookmark-protrusion': 'protrusion',
-  'bookmark-position': 'position'
+  'bookmark-protrusion': 'protrusion'
 };
 for (const [id, key] of Object.entries(bookmarkFields)) {
   byId(id).addEventListener('input', event => {
     const value = event.target.value;
     const selected = bookmark();
     if (key === 'length' && lassoSelection?.surface === bookmarkCanvas) clearLasso();
-    selected[key] = key === 'color' ? value : Number(value) / (key === 'position' ? 100 : 1);
+    selected[key] = key === 'color' ? value : Number(value);
     renderBookmarkSize(selected);
     renderBookmarkDrawing();
     renderMarks();
     save();
   });
 }
+const bookmarkDialog = byId('bookmark-dialog');
+const symbolWorkspace = byId('bookmark-symbol-workspace');
+const expandBookmark = byId('expand-bookmark-preview');
+const symbolWorkspaceHome = symbolWorkspace.parentElement;
+const symbolWorkspaceNext = symbolWorkspace.nextElementSibling;
+expandBookmark.addEventListener('click', () => {
+  if (gesture || bookmarkStroke || lassoGesture) return;
+  bookmarkDialog.append(symbolWorkspace);
+  expandBookmark.hidden = true;
+  bookmarkDialog.showModal();
+  bookmarkCanvas.focus();
+});
+bookmarkDialog.addEventListener('close', () => {
+  symbolWorkspaceHome.insertBefore(symbolWorkspace, symbolWorkspaceNext);
+  expandBookmark.hidden = false;
+  expandBookmark.focus();
+});
+
 bookmarkCanvas.addEventListener('focus', () => {
   drawingSurface = 'bookmark';
 });
@@ -1149,7 +1234,7 @@ bookmarkCanvas.addEventListener('pointerdown', event => {
   drawingSurface = 'bookmark';
   bookmarkCanvas.focus({ preventScroll: true });
   const points = [];
-  bookmarkStroke = { pointer: event.pointerId, points, edge: selected.edge, ...BookData.bookmarkSymbolLayout(selected) };
+  bookmarkStroke = { pointer: event.pointerId, points, ...BookData.bookmarkSymbolLayout(selected) };
   collectInk(points, bookmarkCanvas, event, bookmarkStroke);
   addStroke((selected.symbol ??= []), { erase, points });
   bookmarkCanvas.setPointerCapture(event.pointerId);
@@ -1166,6 +1251,7 @@ for (const eventName of ['pointerup', 'pointercancel', 'lostpointercapture']) {
   bookmarkCanvas.addEventListener(eventName, event => {
     if (bookmarkStroke?.pointer !== event.pointerId) return;
     bookmarkStroke = null;
+    renderBookmarkDrawing();
     renderMarks();
     save('Bookmark symbol saved.');
     flushArtwork();

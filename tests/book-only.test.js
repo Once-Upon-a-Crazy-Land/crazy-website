@@ -41,7 +41,7 @@ test("the book and authenticated editor are the only pages served", async (t) =>
     assert.match(await reader.text(), /<title>Crazyland · Book preview<\/title>/);
 
     const assets = [
-      "arrow1.png", "arrow2.png", "arrow3.png", "book-data.js", "cover.png",
+      "arrow1.png", "arrow2.png", "arrow3.png", "BATMOS.TTF", "book-data.js", "cover.png",
       "marker.png", "page-content.css", "page-turn-sounds.wav", "paper-original.png",
       "paper-torn.png", "stitches.png"
     ];
@@ -50,6 +50,10 @@ test("the book and authenticated editor are the only pages served", async (t) =>
       assert.equal(response.status, 200, asset);
       assert.ok(Number(response.headers.get("content-length")) > 0, asset);
     }
+    const font = await request("/book-assets/BATMOS.TTF", { method: "HEAD" });
+    assert.match(font.headers.get("content-type"), /^font\/ttf(?:;|$)/);
+    const stylesheet = await request("/book-assets/page-content.css");
+    assert.match(await stylesheet.text(), /url\("\/book-assets\/BATMOS\.TTF"\)/);
     const health = await request("/health");
     assert.equal(health.status, 200);
     assert.equal((await health.json()).ok, true);
@@ -122,7 +126,15 @@ test("the book and authenticated editor are the only pages served", async (t) =>
       assert.match(allowed.headers.get("content-security-policy"), /script-src 'self'(?:;|$)/);
       assert.match(allowed.headers.get("content-security-policy"), /frame-ancestors 'none'(?:;|$)/);
       if (path === "/admin") assert.equal(allowed.headers.get("referrer-policy"), "same-origin");
-      assert.match(await allowed.text(), path === "/admin" ? /id="spread-next"/ : /function selectSpread\(/);
+      const body = await allowed.text();
+      if (path === "/admin") {
+        assert.match(body, /id="spread-next"/);
+        assert.match(body, /id="add-image">Add image<\/button>\s*<button[^>]+id="add-text">Add text<\/button>/);
+        assert.match(body, /id="book-text-size"[^>]+value="40"/);
+        assert.doesNotMatch(body, /Bookmark position|Text horizontal position|Text vertical position/);
+      } else {
+        assert.match(body, /function selectSpread\(/);
+      }
     }
     const oldAdmin = await request("/admin/posts", { headers: { cookie: admin } });
     assert.equal(oldAdmin.status, 404);
