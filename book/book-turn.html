@@ -108,6 +108,12 @@
 
     .notebook-sheet .reverse-notebook-face { transform: scaleY(-1); }
 
+    @media (width > 640px) {
+      .book-cover {
+        transform: translate(calc(-50% + clamp(3px, 0.5vw, 8px)), calc(-50% + clamp(3px, 0.4vw, 6px))) scaleY(0.94);
+      }
+    }
+
     @media (max-width: 640px) {
       body {
         place-items: end center;
@@ -196,6 +202,7 @@
     const turnDuration = 920;
     const bookmarkTurnDuration = 560;
     const bookmarkTurnGap = 150;
+    const landingDecodeGrace = 120;
     const turnSoundClips = [[0, 0.545], [0.595, 1.125], [1.770, 0.850], [2.670, 1.230], [3.950, 0.690]];
     const turnSoundData = fetch('/book-assets/page-turn-sounds.wav')
       .then(response => response.ok ? response.arrayBuffer() : null)
@@ -204,7 +211,9 @@
     let turnSoundBuffer;
     let previousTurnSound = -1;
     const inkImages = new WeakMap();
+    const textImages = new WeakMap();
     const layerFaces = new WeakMap();
+    const preparedLandings = new WeakMap();
     const savedBook = await BookData.fetchBook().catch(() => null);
     if (!savedBook) {
       status.classList.remove('sr-only');
@@ -261,6 +270,69 @@
       return image;
     }
 
+    function textImage(text) {
+      if (!textImages.has(text)) {
+        const sample = document.createElement('div');
+        sample.style.cssText = 'position:fixed;left:-10000px;top:0;width:650px;height:900px;container-type:inline-size;visibility:hidden';
+        const mark = BookData.textMark(text);
+        sample.append(mark);
+        document.body.append(sample);
+
+        try {
+          const canvas = document.createElement('canvas');
+          canvas.width = 1300;
+          canvas.height = 1800;
+          const context = canvas.getContext('2d');
+          const style = getComputedStyle(mark);
+          const transform = new DOMMatrix(style.transform === 'none' ? undefined : style.transform);
+          mark.style.transform = 'none';
+          const origin = sample.getBoundingClientRect();
+          const bounds = mark.getBoundingClientRect();
+          const lineHeight = parseFloat(style.lineHeight);
+          context.scale(2, 2);
+          context.translate(bounds.left - origin.left, bounds.top - origin.top);
+          context.transform(transform.a, transform.b, transform.c, transform.d, transform.e, transform.f);
+          context.font = style.fontWeight + ' ' + style.fontSize + ' ' + style.fontFamily;
+          context.fillStyle = style.color;
+          const metrics = context.measureText('Mg');
+          const ascent = metrics.fontBoundingBoxAscent ?? metrics.actualBoundingBoxAscent;
+          const descent = metrics.fontBoundingBoxDescent ?? metrics.actualBoundingBoxDescent;
+          const baseline = (lineHeight + ascent - descent) / 2;
+          const range = document.createRange();
+          const lines = new Map();
+          let offset = 0;
+          for (const character of text.value) {
+            range.setStart(mark.firstChild, offset);
+            offset += character.length;
+            range.setEnd(mark.firstChild, offset);
+            if (character === '\n' || character === '\r') continue;
+            const rect = range.getBoundingClientRect();
+            const line = lines.get(rect.top) ?? { text: '', left: rect.left - bounds.left };
+            line.text += character;
+            lines.set(rect.top, line);
+          }
+          if (lines.size) {
+            const firstLine = lines.keys().next().value;
+            const firstText = text.value.search(/[^\r\n]/);
+            const leadingLines = text.value.slice(0, firstText).split('\n').length - 1;
+            for (const [top, line] of lines) {
+              context.fillText(line.text, line.left, baseline + leadingLines * lineHeight + top - firstLine);
+            }
+          }
+          textImages.set(text, canvas.toDataURL('image/png'));
+        } finally {
+          sample.remove();
+        }
+      }
+
+      const image = document.createElement('img');
+      image.className = 'paper-ink';
+      image.draggable = false;
+      image.alt = text.value;
+      image.src = textImages.get(text);
+      return image;
+    }
+
     function createPaperLayer(face) {
       const { sheet: sheetData, content } = face;
       const layer = paperFace.cloneNode(true);
@@ -273,7 +345,8 @@
           const strokes = BookData.layerStrokes(content, item);
           if (strokes.length) decorations.push(inkImage(strokes));
         } else if (item.type === 'text' && content.text.value) {
-          decorations.push(BookData.textMark(content.text));
+          // Reuse the same pixels on the resting page and every turning strip.
+          decorations.push(textImage(content.text));
         } else if (item.type === 'image') {
           decorations.push(BookData.imageMark(item));
         }
@@ -305,7 +378,8 @@
       // The next faces are already in the stack when the top leaf lifts.
       for (let depth = count - 1; depth >= 0; depth--) {
         const face = faceAt(top + step * depth);
-        const layer = mounted.get(face) || createPaperLayer(face);
+        const layer = mounted.get(face) || preparedLandings.get(face) || createPaperLayer(face);
+        preparedLandings.delete(face);
         layer.hidden = activeTurn?.liftedFaces.has(face) ?? false;
         layer.querySelector('.page-surface').inert = depth !== 0;
         layers.push(layer);
@@ -357,9 +431,11 @@
           const stack = onLeft ? leftStack : rightStack;
           const face = faceAt(mark.index);
           const owner = stack.byOwner.get(notebook ? face : face.sheet);
-          const covered = !owner || owner !== stack.top || layerFaces.get(owner) !== face;
+          const onOwnFace = Boolean(owner && layerFaces.get(owner) === face);
+          const covered = !onOwnFace || owner !== stack.top;
           const layer = owner ?? stack.fallback;
           if (mark.tab.parentElement !== layer) layer.append(mark.tab);
+          mark.tab.dataset.onOwnFace = String(onOwnFace);
           mark.tab.dataset.covered = String(covered);
           BookData.placeBookmark(mark.tab, BookData.bookmarkPlacement(edge, slot, width, height, onLeft, notebook));
         }
@@ -423,7 +499,10 @@
       layoutBookmarks();
     }
 
-    await BookData.prepareImages(bookData);
+    await Promise.all([
+      BookData.prepareImages(bookData),
+      document.fonts.load('40px BATMOS').catch(() => {})
+    ]);
     loadBookmarks();
     showBook();
 
@@ -561,6 +640,11 @@
       const front = notebook || direction === 1 ? rightPage : leftPage;
       const back = notebook || direction === -1 ? rightPage : leftPage;
       const { outgoing, target } = turnIndices(direction, from);
+      const landingFace = faceAt(target);
+      const landingLayer = Array.from(back.querySelectorAll('.paper-layer'))
+        .find(layer => layerFaces.get(layer) === landingFace) || createPaperLayer(landingFace);
+      preparedLandings.set(landingFace, landingLayer);
+      const landingImages = Array.from(landingLayer.querySelectorAll('img'));
       // The next notebook face comes up from behind on a forward turn.
       const firstIndex = notebook && direction === 1 ? target : outgoing;
       const firstFace = faceAt(firstIndex);
@@ -588,7 +672,10 @@
 
       sheet.append(element);
       layoutBookmarks();
-      return { element, direction, notebook, slices, firstIndex, movingBookmarks, liftedFace, target, startTime };
+      const frame = { element, direction, notebook, slices, firstIndex, movingBookmarks, liftedFace, target, startTime, landingReady: false };
+      // Keep the turning sheet in place until the actual resting artwork can paint.
+      Promise.allSettled(landingImages.map(image => image.decode())).then(() => { frame.landingReady = true; });
+      return frame;
     }
 
     function prepareTurnSounds() {
@@ -684,9 +771,10 @@
         }
 
         for (const frame of frames) {
-          const time = Math.min(1, (now - frame.startTime) / duration);
+          const elapsed = now - frame.startTime;
+          const time = Math.min(1, elapsed / duration);
           drawSheet(frame, 0.5 - Math.cos(Math.PI * time) / 2, animation.spread);
-          frame.complete = time === 1;
+          frame.complete = time === 1 && (frame.landingReady || elapsed >= duration + landingDecodeGrace);
         }
         requestAnimationFrame(animate);
       }

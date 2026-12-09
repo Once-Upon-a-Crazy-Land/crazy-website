@@ -10,7 +10,7 @@
   const bookmarkColors = new Set(['blue', 'pink', 'green', 'yellow']);
 
   function newSide() {
-    return { text: { value: '', size: 30, x: 0.13, y: 0.15 }, bookmarks: [], strokes: [] };
+    return { text: { value: '', size: 40, x: 0.13, y: 0.15 }, bookmarks: [], strokes: [] };
   }
 
   function paperFlippedAt(index) {
