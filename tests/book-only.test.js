@@ -135,7 +135,12 @@ test("the book and authenticated editor are the only pages served", async (t) =>
       const body = await allowed.text();
       if (path === "/admin") {
         assert.match(body, /id="spread-next"/);
-        assert.match(body, /id="add-image">Add image<\/button>\s*<button[^>]+id="add-text">Add text<\/button>/);
+        const layerTools = body.match(/class="controls layer-tools">([\s\S]*?)<\/div>/)[1];
+        assert.doesNotMatch(body, /bookmark-picker|Choose a bookmark/);
+        const icons = layerTools.matchAll(/id="(add-\w+)" title="([^"]+)" aria-label="\2">\s*<svg aria-hidden="true"/g);
+        assert.deepEqual(Array.from(icons, match => match.slice(1)), [
+          ["add-image", "Add image"], ["add-text", "Add text"], ["add-layer", "Add ink layer"]
+        ]);
         assert.match(body, /id="book-text-size"[^>]+value="40"/);
         assert.doesNotMatch(body, /Bookmark position|Text horizontal position|Text vertical position/);
       } else {
@@ -302,4 +307,319 @@ test("the book and authenticated editor are the only pages served", async (t) =>
     assert.equal(replay.status, 400);
     assert.equal(calls, 1);
   });
+});
+
+test("rapid turns overlap and reverse the newest leaf without skipping the first", async () => {
+  const html = await readFile(join(__dirname, "../book/book-turn.html"), "utf8");
+  const frames = [];
+  const reader = {
+    faces: Array(6), position: -1, activeTurn: null,
+    BookData: { rightFaceIndex: index => 2 * Math.floor((index + 1) / 2) },
+    document: {}, status: {}, reducedMotion: { matches: false },
+    turnDuration: 920, bookmarkTurnDuration: 560, sheet: {},
+    playTurnSound() {}, showBook() {},
+    liftSheet({ direction }, from, startTime) {
+      const target = reader.turnIndices(direction, from).target;
+      const leaf = { direction, target, startTime, landingReady: true,
+        element: { remove() { leaf.removed = true; } } };
+      leaves.push(leaf);
+      return leaf;
+    },
+    drawSheet(leaf, progress) { leaf.progress = progress; },
+    prepareTurnSounds() {}, measureSpread() {}, updateTurnButtons() {},
+    finishTurn(turn) { reader.position = turn.destination; reader.activeTurn = null; },
+    requestAnimationFrame(callback) { frames.push(callback); }
+  };
+  const functions = ["rightFaceIndex", "turnIndices", "canTurn", "startTurn"].map(name => {
+    const start = html.indexOf("    function " + name + "(");
+    return html.slice(start, html.indexOf("\n    }", start) + 6);
+  });
+  const leaves = [];
+  const tick = time => frames.shift()(time);
+  runInNewContext(functions.join("\n"), reader);
+  reader.startTurn(1);
+  tick(0);
+  tick(200);
+  const initial = leaves[0].progress;
+  reader.startTurn(1);
+  tick(230);
+  tick(400);
+  assert.equal(leaves.length, 2);
+  assert.equal(reader.position, -1);
+  assert.ok(leaves[0].progress > initial && leaves[0].progress < 1);
+  const second = leaves[1].progress;
+  assert.ok(second > 0);
+  reader.startTurn(-1);
+  tick(450);
+  assert.ok(leaves[1].progress < second && leaves[1].progress > 0);
+  tick(600);
+  assert.equal(leaves[1].removed, true);
+  assert.equal(leaves[0].removed, undefined);
+  tick(920);
+  assert.equal(reader.position, 2);
+  assert.equal(reader.activeTurn, null);
+
+  reader.startTurn(1);
+  tick(1000);
+  reader.startTurn(1);
+  tick(1100);
+  reader.startTurn(1);
+  tick(1920);
+  assert.equal(reader.position, 3);
+  assert.ok(leaves[3].progress < 1);
+  tick(2020);
+  assert.equal(reader.position, 5);
+  assert.equal(reader.activeTurn, null);
+});
+
+test("slow mouse strokes are thinner while pen pressure and erasers retain their behavior", async () => {
+  const source = await readFile(join(__dirname, "../book/admin.js"), "utf8");
+  const editor = { clamp: (n, low, high) => Math.min(high, Math.max(low, n)) };
+  for (const name of ["surfacePoint", "mousePressure", "collectInk"]) {
+    const start = source.indexOf("function " + name + "(");
+    assert.ok(start >= 0, name);
+    runInNewContext(source.slice(start, source.indexOf("\n}", start) + 2), editor);
+  }
+  const surface = { getBoundingClientRect: () => ({ left: 0, top: 0, width: 500, height: 500 }) };
+  const sample = (clientX, timeStamp) => ({ clientX, clientY: 10, timeStamp, pressure: 0.72 });
+  function draw(pointerType, erase = false) {
+    const drawing = { stroke: { points: [], erase } };
+    editor.collectInk(drawing, surface, { pointerType, ...sample(0, 0) });
+    editor.collectInk(drawing, surface, { pointerType, getCoalescedEvents: () => [
+      sample(4, 40), sample(80, 80), sample(81, 80), sample(84, 150)
+    ] });
+    return drawing.stroke.points;
+  }
+  const ink = draw("mouse");
+  const changing = { stroke: { points: [] } };
+  for (const point of [sample(0, 0), sample(1, 16), sample(11, 32)]) {
+    editor.collectInk(changing, surface, { pointerType: "mouse", ...point });
+  }
+  const [start, slow, fast] = changing.stroke.points;
+  assert.ok(slow[2] - start[2] >= 0.15, "one pixel of motion visibly thickens the line");
+  assert.ok(fast[2] - slow[2] >= 0.15, "thicken within one frame as the mouse speeds up");
+  assert.equal(ink[0][2], 0.05);
+  assert.ok(ink[1][2] > ink[0][2] && ink[2][2] > ink[1][2] && ink[4][2] < ink[2][2]);
+  assert.ok(ink.every(([, , p]) => p >= 0 && p <= 1));
+  assert.ok(draw("pen").every(point => point[2] === 0.72));
+  assert.ok(draw("mouse", true).every(point => point.length === 2));
+  assert.ok(draw("touch").every(point => point.length === 2));
+});
+
+test("images, text and ink share the paper and arrow fades in their original order", async () => {
+  const fixture = { window: {}, document: { createElement: () => ({ style: {}, append(...nodes) { this.nodes = nodes; } }) } };
+  runInNewContext(await readFile(join(__dirname, "../book/assets/book-data.js"), "utf8"), fixture);
+  for (const [sheet, side, expected] of [
+    [{ design: "torn", paperFlipped: true }, "front", "scale(-1, -1)"],
+    [{ design: "original" }, "back", "scale(1, 1)"],
+    [{ design: "torn", endpaper: "first" }, "front", "scale(1, 1)"],
+    [{ design: "original", endpaper: "last" }, "front", "scale(-1, 1)"]
+  ]) {
+    const mask = { style: {}, replaceChildren(child) { this.artwork = child; } };
+    const layers = ["image", "text", "ink"];
+    fixture.window.BookData.renderArtwork(mask, layers, { sheet, side });
+    assert.deepEqual(mask.artwork.nodes, layers);
+    assert.ok(mask.style.mask.includes("paper-" + sheet.design + ".png"));
+    assert.equal(mask.style.transform, expected);
+    assert.equal(mask.artwork.style.transform, expected);
+    if (sheet.endpaper) assert.equal(mask.artwork.style.maskImage, undefined);
+    else assert.match(mask.artwork.style.maskImage, /radial-gradient.*transparent.*black/);
+  }
+});
+
+test("ink softens toward cutouts and the page boundary", async () => {
+  const source = await readFile(join(__dirname, "../book/assets/book-data.js"), "utf8");
+  const start = source.indexOf("function fadePaperEdges(");
+  const fade = runInNewContext("(" + source.slice(start, source.indexOf("\n  }", start) + 4) + ")");
+  const pixels = new Uint8ClampedArray(21 * 21 * 4).fill(255);
+  const alpha = x => 4 * (10 * 21 + x) + 3;
+  pixels[alpha(10)] = 0;
+  fade(pixels, 21, 21, 4);
+  assert.deepEqual([0, 2, 5, 8, 10, 12, 15, 18, 20].map(x => pixels[alpha(x)]),
+    [0, 128, 255, 128, 0, 128, 255, 128, 0]);
+});
+
+test("facing pages display only visible artwork crossing the spine in either direction", async () => {
+  const fixture = { window: {} };
+  runInNewContext(await readFile(join(__dirname, "../book/assets/book-data.js"), "utf8"), fixture);
+  const { facingLayers } = fixture.window.BookData;
+  const image = { type: "image", visible: true, x: 0.9, width: 0.3, scale: 1 };
+  const content = {
+    text: { value: "Title", x: 0.6 },
+    layers: [image, { type: "text", visible: true }, { ...image, visible: false },
+      { type: "ink", visible: true }, { ...image, x: 0.4 }]
+  };
+  const right = facingLayers(content, -1);
+  assert.equal(right.length, 2);
+  assert.ok(Math.abs(right[0].item.x + 0.1) < 1e-8);
+  assert.equal(right[1].item.x, -0.4);
+  assert.equal(image.x, 0.9);
+  image.x = 0.1;
+  content.text.x = -0.2;
+  const left = facingLayers(content, 1);
+  assert.equal(left.length, 2);
+  assert.equal(left[0].item.x, 1.1);
+  assert.equal(left[1].item.x, 0.8);
+});
+
+test("ink crossing the binding preserves pressure and joins both page canvases", async () => {
+  const source = await readFile(join(__dirname, "../book/admin.js"), "utf8");
+  const left = {}, right = {};
+  const strokes = [];
+  const drawing = { strokes: [], stroke: { width: 8, points: [[0.8, 0.3, 0.2]] } };
+  const fixture = {
+    views: [left, right], pairedStrokes: new WeakMap(),
+    collectInk: d => d.stroke.points.push([1.2, 0.4, 0.7]),
+    addStroke: (list, stroke) => list.push(stroke), scheduleDraw() {},
+    inkLayer: () => ({}), contentFor: () => ({}), BookData: { layerStrokes: () => strokes }
+  };
+  for (const name of ["otherView", "extendSpreadStroke"]) {
+    const start = source.indexOf("function " + name + "(");
+    runInNewContext(source.slice(start, source.indexOf("\n}", start) + 2), fixture);
+  }
+  left.position = "left";
+  fixture.extendSpreadStroke(left, drawing, {});
+  assert.equal(strokes.length, 1);
+  assert.equal(strokes[0].points.length, 2);
+  assert.ok(strokes[0].points[0][0] < 0 && strokes[0].points[1][0] > 0);
+  assert.equal(strokes[0].points[1][2], 0.7);
+  assert.equal(fixture.pairedStrokes.get(strokes[0]).stroke, drawing.stroke);
+});
+
+test("the spine bends both sides equally and pen input compensates for that bend", async () => {
+  const fixture = { window: {}, clamp: (n, low, high) => Math.min(high, Math.max(low, n)) };
+  runInNewContext(await readFile(join(__dirname, "../book/assets/book-data.js"), "utf8"), fixture);
+  fixture.BookData = fixture.window.BookData;
+  const source = await readFile(join(__dirname, "../book/admin.js"), "utf8");
+  const start = source.indexOf("function surfacePoint(");
+  runInNewContext(source.slice(start, source.indexOf("\n}", start) + 2), fixture);
+  const { spineDepth } = fixture.BookData;
+  assert.ok(spineDepth(0) > spineDepth(0.1) && spineDepth(0.1) > 0);
+  assert.equal(spineDepth(0.3), 0);
+  const rect = { left: 0, top: 0, width: 650, height: 900 };
+  for (const [side, clientX] of [["left", 585], ["right", 65]]) {
+    const point = fixture.surfacePoint(rect, { clientX, clientY: 450 + 900 * spineDepth(0.1) }, side);
+    assert.equal(point[1], 0.5);
+  }
+});
+
+test("bookmark preview keeps its layout throughout an active drawing stroke", async () => {
+  const source = await readFile(join(__dirname, "../book/admin.js"), "utf8");
+  const start = source.indexOf("function renderBookmarkDrawing(");
+  const layout = { length: 1.25, scale: 1 };
+  const editor = {
+    bookmark: () => ({ edge: "side" }),
+    activeView: { position: "right" },
+    bookmarkStroke: null, bookmarkCanvas: {},
+    bookmarkPreview: { dataset: {}, style: { setProperty() {} } },
+    byId: () => ({ dataset: {} }),
+    previewStrokes: strokes => strokes,
+    BookData: {
+      bookmarkSymbolLayout: () => layout,
+      bookmarkColor: () => "blue",
+      drawBookmarkSymbol: (canvas, symbol, size) => { canvas.width = 200 * size.length; }
+    }
+  };
+  runInNewContext(source.slice(start, source.indexOf("\n}", start) + 2), editor);
+  for (const stroke of [null, { pointer: 1, stroke: { points: [] }, layout }, null]) {
+    editor.bookmarkStroke = stroke;
+    editor.renderBookmarkDrawing();
+    assert.equal(editor.bookmarkCanvas.width, 250);
+  }
+});
+
+test("bookmark ink uses the cropped marker mask at every length without changing strokes", async () => {
+  const source = await readFile(join(__dirname, "../book/assets/book-data.js"), "utf8");
+  const calls = [];
+  const fixture = { marker: { mask: {} }, drawInk(canvas, strokes) { canvas.rendered = strokes; } };
+  const start = source.indexOf("function drawBookmarkSymbol(");
+  runInNewContext(source.slice(start, source.indexOf("\n  }", start) + 4), fixture);
+  const ink = {
+    save() {}, restore() {},
+    drawImage(...args) { calls.push([this.globalCompositeOperation, ...args]); }
+  };
+  const bookmark = { symbol: [{ points: [[0, 0], [1, 1]] }] };
+  for (const length of [0.6, 1, 1.6]) {
+    const canvas = { style: {}, getContext: () => ink };
+    fixture.drawBookmarkSymbol(canvas, bookmark, { length, scale: 1 });
+    assert.deepEqual(calls.pop(), ["destination-in", fixture.marker.mask, 0, 0, 200 * length, 92]);
+    assert.equal(canvas.rendered[0].width, 5);
+    assert.equal(canvas.rendered[0].color, "#274082");
+    const symbol = [
+      { color: "#f45f77", width: 12, points: [[0.5, 0.5, 0.33]] },
+      { erase: true, width: 24, points: [[0.4, 0.5]] }
+    ];
+    fixture.drawBookmarkSymbol(canvas, { symbol }, { length, scale: 1 });
+    assert.equal(canvas.rendered[0].color, "#274082");
+    assert.notEqual(canvas.style.filter, "none");
+    assert.equal(canvas.rendered[0].width, 12);
+    assert.equal(canvas.rendered[0].points[0][2], 0.33);
+    assert.equal(canvas.rendered[1].width, 24);
+    assert.equal(canvas.rendered[1].erase, true);
+  }
+  assert.deepEqual(bookmark.symbol[0].points, [[0, 0], [1, 1]]);
+});
+
+test("bookmark and page pens match at identical mouse speeds and brush settings", async () => {
+  const source = await readFile(join(__dirname, "../book/admin.js"), "utf8");
+  const editor = { byId: () => ({ value: "8" }) };
+  for (const name of ["newInkStroke", "bookmarkBrushScale", "mousePressure"]) {
+    const start = source.indexOf("function " + name + "(");
+    runInNewContext(source.slice(start, source.indexOf("\n}", start) + 2), editor);
+  }
+  const pageWidth = 325;
+  const widths = (scale, display) => {
+    const drawing = { stroke: editor.newInkStroke(false, scale) };
+    return [0, 1, 21, 22].map((clientX, i) => {
+      const pressure = editor.mousePressure(drawing, { clientX, clientY: 0, timeStamp: i * 16 });
+      return (drawing.stroke.width * display * (0.35 + 1.3 * pressure)).toFixed(4);
+    });
+  };
+  const page = widths(1, pageWidth / 650);
+  for (const [edge, width, height, fit] of [
+    ["left", 280, 128.8, 1], ["right", 360, 165.6, 1],
+    ["top", 108.56, 236, 0.6], ["bottom", 92, 200, 1]
+  ]) {
+    const scale = editor.bookmarkBrushScale(pageWidth, { width, height }, edge, fit);
+    assert.deepEqual(widths(scale, Math.min(width, height) / 92 * fit), page);
+  }
+});
+
+test("the icon-only brush button cycles through all three sizes without a menu", async () => {
+  const html = await readFile(join(__dirname, "../book/admin.html"), "utf8");
+  assert.match(html, /id="ink-width" value="8"[^>]*><\/button>/);
+  assert.doesNotMatch(html, /ink-sizes/);
+  const source = await readFile(join(__dirname, "../book/admin.js"), "utf8");
+  const button = {
+    value: "8",
+    addEventListener(event, callback) { this[event] = callback; },
+    setAttribute(name, value) { this[name] = value; }
+  };
+  runInNewContext(source.slice(source.indexOf("const brushSizes"), source.indexOf("const pendingDraws")), { widthButton: button });
+  for (const [width, name] of [["16", "Large"], ["4", "Small"], ["8", "Medium"]]) {
+    button.click();
+    assert.equal(button.value, width);
+    assert.equal(button["aria-label"], "Brush width, " + name);
+  }
+  assert.match(html, /id="bookmark-lasso"[^>]*aria-label="Bookmark lasso"/);
+});
+
+test("clearing a bookmark drawing is reversible and preserves the bookmark", async () => {
+  const source = await readFile(join(__dirname, "../book/admin.js"), "utf8");
+  const symbol = [{ points: [[0.1, 0.2]] }, { points: [[0.5, 0.5]] }];
+  const mark = { label: "Index", color: "pink", length: 120, symbol };
+  const button = { addEventListener(event, callback) { this[event] = callback; } };
+  const editor = {
+    bookmark: () => mark, byId: () => button, gesture: null, bookmarkStroke: null, lassoGesture: null,
+    drawingSurface: "page", beforeClear: new WeakMap(), redoClear: new WeakMap(), redoStrokes: new WeakMap(),
+    activeView: {}, inkLayer() {}, clearLasso() {}, renderBookmarkDrawing() {}, renderMarks() {}, save() {}
+  };
+  runInNewContext(source.slice(source.indexOf("function replaceBookmarkDrawing"), source.indexOf("bookmarkLasso.addEventListener")), editor);
+  button.click();
+  assert.equal(mark.symbol.length, 0);
+  editor.changeDrawing(false);
+  assert.equal(mark.symbol, symbol);
+  editor.changeDrawing(true);
+  assert.equal(mark.symbol.length, 0);
+  assert.deepEqual([mark.label, mark.color, mark.length], ["Index", "pink", 120]);
 });
