@@ -40,7 +40,10 @@ test("the book and authenticated editor are the only pages served", async (t) =>
     assert.match(reader.headers.get("content-security-policy"), /script-src 'self' 'unsafe-inline'(?:;|$)/);
     const markup = await reader.text();
     assert.match(markup, /<title>Crazyland · Book preview<\/title>/);
-    assert.match(markup, /class="page mobile-page" hidden/);
+    assert.doesNotMatch(markup, /mobile-page|mobileLayout/);
+    assert.match(markup, /@media \(orientation: landscape\) and \(pointer: coarse\) and \(max-height: 540px\)/);
+    assert.match(markup, /\.rotate-hint \{ display: grid;/);
+    assert.match(markup, /book\.addEventListener\('pointerup'/);
     assert.doesNotMatch(markup, /data-mobile-turn|class="mobile-reader"|class="mobile-bookmarks"/);
 
     const assets = [

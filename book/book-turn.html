@@ -94,26 +94,25 @@
 
     .sheet-strip .page-left { transform: scaleX(-1); }
 
-    @media (width > 640px) {
-      .book-cover {
-        transform: translate(calc(-50% + clamp(3px, 0.5vw, 8px)), calc(-50% + clamp(3px, 0.4vw, 6px))) scaleY(0.94);
-      }
+    .book-cover {
+      transform: translate(calc(-50% + clamp(3px, 0.5vw, 8px)), calc(-50% + clamp(3px, 0.4vw, 6px))) scaleY(0.94);
     }
+
+    .book { touch-action: pan-y pinch-zoom; }
+    .rotate-hint { display: none; }
 
     @media (max-width: 640px) {
       html { overflow-x: clip; }
+      .book { --page-layout-inset: 4vw; --stack-step: 0.46vw; }
+      .turn { bottom: 1%; }
+      .turn-back { left: 3%; }
+      .turn-forward { right: 3%; }
+      .arrow { width: 8vw; height: 8vw; }
+    }
 
-      .book {
-        display: block;
-        width: min(calc(100% - 16px), 480px, max(240px, calc((100svh - 16px) * var(--page-ratio))));
-        margin: 8px auto;
-      }
-
-      .book > :is(.book-cover, .paper-stacks, .page-left, .page-right),
-      .mobile-page :is(.page-stitches, .page-arrows) { display: none; }
-      .mobile-page:not([hidden]) { display: block; touch-action: pan-y pinch-zoom; }
-      .mobile-page [data-edge="right"] .page-art { --paper-facing: -1; }
-      .mobile-page .mobile-current { z-index: 1; }
+    @media (orientation: landscape) and (pointer: coarse) and (max-height: 540px) {
+      .book, #turning-sheet { visibility: hidden; }
+      .rotate-hint { display: grid; position: fixed; inset: 0; place-items: center; font: 1.2rem system-ui; }
     }
 
     .sr-only {
@@ -127,6 +126,7 @@
   </style>
 </head>
 <body>
+  <p class="rotate-hint">Hold your phone upright to read the book.</p>
   <main class="book" aria-label="Book artwork preview">
     <div class="page page-left">
       <div class="page-bookmarks"></div>
@@ -138,7 +138,6 @@
       <div class="page-content"></div>
       <img class="page-stitches" src="/book-assets/stitches.png" width="650" height="900" alt="" draggable="false">
     </div>
-    <div class="page mobile-page" hidden></div>
     <p class="sr-only" role="status" id="turn-status"></p>
   </main>
   <div id="turning-sheet" aria-hidden="true" inert hidden></div>
@@ -166,11 +165,9 @@
     const leftPage = document.querySelector('.page-left');
     const rightPage = document.querySelector('.page-right');
     const status = document.querySelector('#turn-status');
-    const mobilePage = document.querySelector('.mobile-page');
     const sheet = document.querySelector('#turning-sheet');
     const paperFace = document.querySelector('#paper-face').content.firstElementChild;
     const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
-    const mobileLayout = matchMedia('(max-width: 640px)');
     const stripCount = 36;
     const bookmarkBleed = 128;
     sheet.style.setProperty('--bookmark-bleed', bookmarkBleed + 'px');
@@ -311,7 +308,7 @@
       return image;
     }
 
-    function createPaperLayer(face, mobile = false) {
+    function createPaperLayer(face) {
       const { sheet: sheetData, content } = face;
       const layer = paperFace.cloneNode(true);
       layerFaces.set(layer, face);
@@ -324,7 +321,7 @@
           if (strokes.length) decorations.push(inkImage(strokes));
         } else if (item.type === 'text' && content.text.value) {
           // Reuse the same pixels on the resting page and every turning strip.
-          decorations.push(mobile ? BookData.textMark(content.text) : textImage(content.text));
+          decorations.push(textImage(content.text));
         } else if (item.type === 'image') {
           decorations.push(BookData.imageMark(item));
         }
@@ -332,7 +329,7 @@
       layer.querySelector('.page-artwork').replaceChildren(...decorations);
       const index = faces.indexOf(face);
       const arrows = layer.querySelector('.page-arrows');
-      if (mobile || sheetData.endpaper) {
+      if (sheetData.endpaper) {
         arrows.remove();
         return layer;
       }
@@ -389,7 +386,7 @@
     }
 
     function layoutBookmarks() {
-      if (!bookmarks.length || mobileLayout.matches) return;
+      if (!bookmarks.length) return;
       const right = rightFaceIndex();
       const leftBounds = leftPage.getBoundingClientRect();
       const rightBounds = rightPage.getBoundingClientRect();
@@ -459,31 +456,7 @@
       }
     }
 
-    function showMobilePage() {
-      const mounted = new Map(Array.from(mobilePage.children, layer => [layerFaces.get(layer), layer]));
-      const layers = [];
-      for (let index = position - 1; index <= position + 1; index++) {
-        const face = faceAt(index);
-        if (!face) continue;
-        const layer = mounted.get(face) || createPaperLayer(face, true);
-        layer.dataset.index = index;
-        layer.dataset.edge = index === -1 || face.side === 'back' ? 'left' : 'right';
-        const current = index === position;
-        layer.classList.toggle('mobile-current', current);
-        layer.hidden = !current;
-        layer.inert = !current;
-        layers.push(layer);
-      }
-      mobilePage.replaceChildren(...layers);
-    }
-
     function showBook() {
-      mobilePage.hidden = !mobileLayout.matches;
-      if (mobileLayout.matches) {
-        showMobilePage();
-        return;
-      }
-
       BookData.setEndpaperBacking(book, firstEndpaper, lastEndpaper);
       const right = rightFaceIndex();
       arrangeStack(leftPage, right - 1, -2, right / 2, firstEndpaper);
@@ -757,108 +730,21 @@
       requestAnimationFrame(animate);
     }
 
-    let mobileSwipe = null;
-    let mobileAnimation = null;
-
-    function resetMobileSwipe() {
-      mobileSwipe = null;
-      mobileAnimation?.cancel();
-      mobileAnimation = null;
-      for (const layer of mobilePage.children) {
-        layer.style.removeProperty('transform');
-        layer.hidden = !layer.classList.contains('mobile-current');
-      }
-    }
-
-    function mobileSweepTransform(x, y, angle) {
-      return `translate3d(${x}px, ${y}px, 0) rotate(${angle}deg)`;
-    }
-
-    function trackMobileSwipe(swipe, dx, dy) {
-      if (!swipe.horizontal) {
-        if (Math.abs(dx) < 9 || Math.abs(dx) < Math.abs(dy) * 1.25) return;
-        swipe.horizontal = true;
-      }
-
-      const destination = position - Math.sign(dx);
-      const incoming = dx ? mobilePage.querySelector(`[data-index="${destination}"]`) : null;
-      if (swipe.incoming !== incoming) {
-        if (swipe.incoming) swipe.incoming.hidden = true;
-        if (incoming) incoming.hidden = false;
-        swipe.incoming = incoming;
-      }
-      swipe.destination = destination;
-      swipe.dx = dx;
-      swipe.y = Math.max(-26, Math.min(26, dy * 0.32));
-      const x = incoming ? dx : Math.sign(dx) * Math.min(32, Math.abs(dx) * 0.24);
-      const angle = Math.max(-8, Math.min(8, x / mobilePage.clientWidth * 12));
-      swipe.layer.style.transform = mobileSweepTransform(x, swipe.y, angle);
-    }
-
-    function settleMobileSwipe(swipe, complete) {
-      mobileSwipe = null;
-      if (!swipe.horizontal) return;
-
-      function finish() {
-        swipe.layer.style.removeProperty('transform');
-        if (complete) {
-          position = swipe.destination;
-          showMobilePage();
-          status.textContent = 'Page ' + (position + 2) + ' of ' + (faces.length + 2) + '.';
-        } else if (swipe.incoming) {
-          swipe.incoming.hidden = true;
-        }
-      }
-
-      if (complete) playTurnSound(prepareTurnSounds(), 0.65);
-      if (reducedMotion.matches) {
-        finish();
-        return;
-      }
-
-      const side = Math.sign(swipe.dx);
-      const travel = window.innerWidth + mobilePage.clientWidth * 0.15;
-      const end = complete ? mobileSweepTransform(side * travel, swipe.y, side * 11) : 'none';
-      const animation = swipe.layer.animate(
-        [{ transform: swipe.layer.style.transform }, { transform: end }],
-        { duration: complete ? 220 : 170, easing: 'cubic-bezier(0.18, 0.65, 0.35, 1)', fill: 'forwards' }
-      );
-      mobileAnimation = animation;
-      animation.finished.then(() => {
-        if (mobileAnimation !== animation) return;
-        mobileAnimation = null;
-        finish();
-        animation.cancel();
-      }).catch(() => {});
-    }
-
-    mobilePage.addEventListener('pointerdown', event => {
-      if (!event.isPrimary) {
-        if (mobileSwipe) resetMobileSwipe();
-        return;
-      }
-      if (mobileSwipe || mobileAnimation || event.button !== 0 || (window.visualViewport?.scale ?? 1) > 1) return;
-      const layer = mobilePage.querySelector('.mobile-current');
-      if (!layer) return;
-      mobileSwipe = { layer, x: event.clientX, y: 0, startY: event.clientY, id: event.pointerId, incoming: null, horizontal: false };
-      mobilePage.setPointerCapture(event.pointerId);
+    let swipe = null;
+    book.addEventListener('pointerdown', event => {
+      swipe = event.isPrimary && event.pointerType === 'touch' && !activeTurn
+        ? { id: event.pointerId, x: event.clientX, y: event.clientY }
+        : null;
     });
-
-    mobilePage.addEventListener('pointermove', event => {
-      if (mobileSwipe?.id === event.pointerId) {
-        trackMobileSwipe(mobileSwipe, event.clientX - mobileSwipe.x, event.clientY - mobileSwipe.startY);
-      }
-    });
-
-    mobilePage.addEventListener('pointerup', event => {
-      const swipe = mobileSwipe;
+    book.addEventListener('pointercancel', () => { swipe = null; });
+    book.addEventListener('pointerup', event => {
       if (swipe?.id !== event.pointerId) return;
-      const threshold = Math.max(46, mobilePage.clientWidth * 0.18);
-      settleMobileSwipe(swipe, Boolean(swipe.incoming && Math.abs(swipe.dx) >= threshold));
-    });
-
-    mobilePage.addEventListener('pointercancel', event => {
-      if (mobileSwipe?.id === event.pointerId) resetMobileSwipe();
+      const dx = event.clientX - swipe.x;
+      const dy = event.clientY - swipe.y;
+      swipe = null;
+      if (Math.abs(dx) >= 46 && Math.abs(dx) > Math.abs(dy)) {
+        startTurn(dx < 0 ? 1 : -1);
+      }
     });
 
     document.addEventListener('copy', event => event.preventDefault());
@@ -878,14 +764,7 @@
       if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
       event.preventDefault();
       const direction = event.key === 'ArrowRight' ? 1 : -1;
-      if (!mobileLayout.matches) {
-        startTurn(direction);
-      } else if (!mobileSwipe && !mobileAnimation) {
-        const swipe = { layer: mobilePage.querySelector('.mobile-current'), incoming: null, horizontal: false };
-        if (!swipe.layer) return;
-        trackMobileSwipe(swipe, -direction * 12, 0);
-        settleMobileSwipe(swipe, Boolean(swipe.incoming));
-      }
+      startTurn(direction);
     });
 
     function openBookmark(event) {
@@ -905,7 +784,6 @@
       const nextBook = saved.book;
       await BookData.prepareImages(nextBook);
       if (revision !== storageRevision) return;
-      resetMobileSwipe();
       if (activeTurn) finishTurn(activeTurn);
       const current = faceAt(position);
       publishedRevision = saved.revision;
@@ -919,19 +797,12 @@
 
     addEventListener('resize', () => {
       layoutBookmarks();
-      if (activeTurn && !mobileLayout.matches) activeTurn.spread = measureSpread();
-    });
-
-    mobileLayout.addEventListener('change', () => {
-      resetMobileSwipe();
-      if (activeTurn) finishTurn(activeTurn);
-      else showBook();
+      if (activeTurn) activeTurn.spread = measureSpread();
     });
 
     reducedMotion.addEventListener('change', event => {
       if (!event.matches) return;
       if (activeTurn) finishTurn(activeTurn);
-      mobileAnimation?.finish();
     });
   </script>
 </body>
