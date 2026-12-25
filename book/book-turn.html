@@ -100,13 +100,17 @@
 
     .book { touch-action: pan-y pinch-zoom; }
     .rotate-hint { display: none; }
+    /* Keep the tap targets stationary while the illustrated arrows move with the paper. */
+    .book button.turn { z-index: 2; }
+    .book button.turn:disabled, .book .page-arrows .turn { pointer-events: none; }
 
     @media (max-width: 640px) {
       html { overflow-x: clip; }
       .book { --page-layout-inset: 4vw; --stack-step: 0.46vw; }
-      .turn { bottom: 1%; }
-      .turn-back { left: 3%; }
-      .turn-forward { right: 3%; }
+      :root { --arrow-inset: 3%; --arrow-bottom: 1%; --arrow-clear: 4.5vw; --arrow-fade: 8vw; }
+      .turn { bottom: var(--arrow-bottom); }
+      .turn-back { left: var(--arrow-inset); }
+      .turn-forward { right: var(--arrow-inset); }
       .arrow { width: 8vw; height: 8vw; }
     }
 
@@ -129,11 +133,13 @@
   <p class="rotate-hint">Hold your phone upright to read the book.</p>
   <main class="book" aria-label="Book artwork preview">
     <div class="page page-left">
+      <button class="turn turn-back" type="button" data-turn="-1" aria-label="Turn back one page" aria-keyshortcuts="ArrowLeft"></button>
       <div class="page-bookmarks"></div>
       <div class="page-content"></div>
       <img class="page-stitches" src="/book-assets/stitches.png" width="650" height="900" alt="" draggable="false">
     </div>
     <div class="page page-right">
+      <button class="turn turn-forward" type="button" data-turn="1" aria-label="Turn forward one page" aria-keyshortcuts="ArrowRight"></button>
       <div class="page-bookmarks"></div>
       <div class="page-content"></div>
       <img class="page-stitches" src="/book-assets/stitches.png" width="650" height="900" alt="" draggable="false">
@@ -148,12 +154,12 @@
         <img class="page-stitches" src="/book-assets/stitches.png" width="650" height="900" alt="" draggable="false">
         <div class="page-artwork"></div>
         <div class="page-arrows">
-          <button class="turn turn-back" type="button" data-turn="-1" aria-label="Turn back one page" aria-keyshortcuts="ArrowLeft">
+          <span class="turn turn-back" aria-hidden="true">
             <span class="arrow" aria-hidden="true"></span>
-          </button>
-          <button class="turn turn-forward" type="button" data-turn="1" aria-label="Turn forward one page" aria-keyshortcuts="ArrowRight">
+          </span>
+          <span class="turn turn-forward" aria-hidden="true">
             <span class="arrow" aria-hidden="true"></span>
-          </button>
+          </span>
         </div>
       </div>
     </div>
@@ -185,6 +191,7 @@
     let previousTurnSound = -1;
     const inkImages = new WeakMap();
     const textImages = new WeakMap();
+    const facingText = new WeakMap();
     const layerFaces = new WeakMap();
     const preparedLandings = new WeakMap();
     const savedBook = await BookData.fetchBook().catch(() => null);
@@ -224,8 +231,8 @@
       return { outgoing, target: outgoing + direction };
     }
 
-    function canTurn(direction) {
-      const { target } = turnIndices(direction);
+    function canTurn(direction, from = position) {
+      const { target } = turnIndices(direction, from);
       return target >= 0 && target < faces.length;
     }
 
@@ -238,9 +245,9 @@
         inkImages.set(strokes, imageCanvas.toDataURL('image/png'));
       }
       const image = document.createElement('img');
-      image.className = 'paper-ink';
       image.draggable = false;
       image.alt = '';
+      image.className = 'paper-ink';
       image.src = inkImages.get(strokes);
       return image;
     }
@@ -326,8 +333,18 @@
           decorations.push(BookData.imageMark(item));
         }
       }
-      layer.querySelector('.page-artwork').replaceChildren(...decorations);
-      const index = faces.indexOf(face);
+      const index = face === lastEndpaper ? faces.length : faces.indexOf(face);
+      const offset = index % 2 === 0 ? -1 : 1;
+      const neighbor = faceAt(index + offset).content;
+      for (const { layer: other, item } of BookData.facingLayers(neighbor, offset)) {
+        if (other.type === 'text') {
+          if (!facingText.has(neighbor.text)) facingText.set(neighbor.text, item);
+          decorations.push(textImage(facingText.get(neighbor.text)));
+        } else {
+          decorations.push(BookData.imageMark(item));
+        }
+      }
+      BookData.renderArtwork(layer.querySelector('.page-artwork'), decorations, face);
       const arrows = layer.querySelector('.page-arrows');
       if (sheetData.endpaper) {
         arrows.remove();
@@ -456,7 +473,14 @@
       }
     }
 
+    function updateTurnButtons(from) {
+      for (const button of book.querySelectorAll('button[data-turn]')) {
+        button.disabled = !canTurn(Number(button.dataset.turn), from);
+      }
+    }
+
     function showBook() {
+      updateTurnButtons(activeTurn?.destination ?? position);
       BookData.setEndpaperBacking(book, firstEndpaper, lastEndpaper);
       const right = rightFaceIndex();
       arrangeStack(leftPage, right - 1, -2, right / 2, firstEndpaper);
@@ -466,6 +490,7 @@
 
     await Promise.all([
       BookData.prepareImages(bookData),
+      BookData.prepareArtworkMasks(),
       document.fonts.load('40px BATMOS').catch(() => {})
     ]);
     loadBookmarks();
@@ -669,15 +694,26 @@
       }).catch(() => {});
     }
 
-    function startTurn(direction, destination = turnIndices(direction).target, bookmark = null) {
-      if (activeTurn || destination < -1 || destination > faces.length) return;
-      if (!bookmark && !canTurn(direction)) return;
-      const count = Math.abs(rightFaceIndex(destination) - rightFaceIndex()) / 2;
+    function startTurn(direction, destination, bookmark = null) {
+      const from = activeTurn?.destination ?? position;
+      destination ??= turnIndices(direction, from).target;
+      if (destination < -1 || destination > faces.length) return;
+      if (!bookmark && !canTurn(direction, from)) return;
+
+      if (activeTurn) {
+        // Retarget the moving leaves without replacing their DOM or restarting their clocks.
+        activeTurn.destination = destination;
+        activeTurn.bookmark = bookmark;
+        activeTurn.direction = direction;
+        updateTurnButtons(destination);
+        return;
+      }
+
       const restoreFocus = Boolean(document.activeElement?.matches('.book button[data-turn]:focus-visible'));
       const animation = { direction, destination, restoreFocus, bookmark, liftedFaces: new Set() };
-
-      const soundReady = count ? prepareTurnSounds() : null;
-      if (!count || reducedMotion.matches) {
+      const sameSpread = rightFaceIndex(destination) === rightFaceIndex();
+      const soundReady = sameSpread ? null : prepareTurnSounds();
+      if (sameSpread || reducedMotion.matches) {
         playTurnSound(soundReady, 0.65);
         finishTurn(animation);
         return;
@@ -686,44 +722,61 @@
       status.textContent = '';
       animation.spread = measureSpread();
       activeTurn = animation;
-      const duration = bookmark ? bookmarkTurnDuration : turnDuration;
+      updateTurnButtons(destination);
       const frames = [];
-      let started = 0;
-      let nextPosition = position;
       let nextStart = 0;
+      let previousTime;
 
       function animate(now) {
         if (activeTurn !== animation) return;
+        const delta = now - (previousTime ?? now);
+        previousTime = now;
+        const distance = (rightFaceIndex(animation.destination) - rightFaceIndex()) / 2;
+        if (!frames.length && !distance) {
+          finishTurn(animation);
+          return;
+        }
 
-        if (started < count && now >= nextStart) {
-          const frame = liftSheet(animation, nextPosition, now);
+        // A spread can have several leaves aloft. Land oldest first, unwind newest first.
+        const travel = frames[0]?.direction ?? Math.sign(distance);
+        const needed = Math.max(0, distance * travel);
+        if (frames.length < needed && (!frames.length || now >= nextStart)) {
+          const from = frames.at(-1)?.target ?? position;
+          const frame = liftSheet({ ...animation, direction: travel }, from, now);
+          frame.duration = frames[0]?.duration ?? (animation.bookmark ? bookmarkTurnDuration : turnDuration);
+          frame.elapsed = 0;
           frames.push(frame);
-          playTurnSound(soundReady, count > 1 ? 0.32 : 0.65);
-          nextPosition = frame.target;
-          nextStart = now + bookmarkTurnGap;
-          started++;
+          playTurnSound(soundReady, animation.bookmark ? 0.32 : 0.65);
+          nextStart = now + (animation.bookmark ? bookmarkTurnGap : 70);
           sheet.hidden = false;
         }
 
-        // Leave the completed pose on screen for one frame before settling it into the stack.
-        while (frames[0]?.complete) {
-          const frame = frames.shift();
+        frames.forEach((frame, index) => {
+          const returning = index >= needed;
+          if (frame.startTime !== now) {
+            frame.elapsed = returning ? Math.min(frame.elapsed, frame.duration) - delta : frame.elapsed + delta;
+          }
+          const time = Math.max(0, Math.min(1, frame.elapsed / frame.duration));
+          drawSheet(frame, 0.5 - Math.cos(Math.PI * time) / 2, animation.spread);
+          frame.returned = returning && time === 0;
+          frame.complete = !returning && time === 1 &&
+            (frame.landingReady || frame.elapsed >= frame.duration + landingDecodeGrace);
+        });
+
+        let changed = false;
+        function settle(frame) {
           frame.element.remove();
           animation.liftedFaces.delete(frame.liftedFace);
-          position = frame.target;
-          if (started === count && !frames.length) {
-            finishTurn(animation);
-            return;
-          }
-          showBook();
+          if (frame.complete) position = frame.target;
+          changed = true;
         }
-
-        for (const frame of frames) {
-          const elapsed = now - frame.startTime;
-          const time = Math.min(1, elapsed / duration);
-          drawSheet(frame, 0.5 - Math.cos(Math.PI * time) / 2, animation.spread);
-          frame.complete = time === 1 && (frame.landingReady || elapsed >= duration + landingDecodeGrace);
+        while (frames.at(-1)?.returned) settle(frames.pop());
+        while (frames[0]?.complete) settle(frames.shift());
+        if (!frames.length && rightFaceIndex(animation.destination) === rightFaceIndex()) {
+          finishTurn(animation);
+          return;
         }
+        if (changed) showBook();
         requestAnimationFrame(animate);
       }
 
@@ -732,7 +785,7 @@
 
     let swipe = null;
     book.addEventListener('pointerdown', event => {
-      swipe = event.isPrimary && event.pointerType === 'touch' && !activeTurn
+      swipe = event.isPrimary && event.pointerType === 'touch'
         ? { id: event.pointerId, x: event.clientX, y: event.clientY }
         : null;
     });
@@ -769,10 +822,11 @@
 
     function openBookmark(event) {
       const tab = event.target.closest('.page-bookmark');
-      if (!tab || activeTurn) return;
+      if (!tab) return;
       const index = pageIndex(tab.dataset.sheet, tab.dataset.side);
-      if (index === null || index === position) return;
-      startTurn(Math.sign(rightFaceIndex(index) - rightFaceIndex()), index, tab);
+      const from = activeTurn?.destination ?? position;
+      if (index === null || index === from) return;
+      startTurn(Math.sign(rightFaceIndex(index) - rightFaceIndex(from)), index, tab);
     }
 
     let storageRevision = 0;

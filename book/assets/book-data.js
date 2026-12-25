@@ -71,6 +71,23 @@
     return layer.id === 'ink' ? content.strokes : layer.strokes;
   }
 
+  // Keep one editable layer on its original page. Project only the portion
+  // crossing the binding into the facing page's coordinate system.
+  function facingLayers(content, offset) {
+    const projections = [];
+    for (const layer of layers(content)) {
+      if (!layer.visible || layer.type === 'ink') continue;
+      const text = layer.type === 'text';
+      const item = text ? content.text : layer;
+      if (text && !item.value) continue;
+      const x = item.x + offset;
+      const radius = text ? 0 : layer.width * layer.scale / 2;
+      if (x + (text ? 0.75 : radius) <= 0 || x - radius >= 1) continue;
+      projections.push({ layer, item: { ...item, x } });
+    }
+    return projections;
+  }
+
   const imageURLs = new Map();
   const imageLoads = new Map();
 
@@ -255,6 +272,8 @@
     return { length, scale: Math.min(length / (1 - left), 0.5 / halfHeight) };
   }
 
+  const marker = { src: '/book-assets/marker.png' };
+
   function drawBookmarkSymbol(canvas, bookmark, layout = bookmarkSymbolLayout(bookmark)) {
     const { length, scale } = layout;
     const width = Math.round(200 * length);
@@ -274,9 +293,17 @@
         const { polygon, offset: [dx, dy] } = stroke.move;
         return { move: { polygon: polygon.map(placePoint), offset: [dx * scale / length, dy * scale] } };
       }
-      return { ...stroke, points: stroke.points.map(placePoint), color: '#274082', width: (stroke.erase ? 10 : 5) * scale };
+      const width = stroke.width ?? (stroke.erase ? 10 : 5);
+      return { ...stroke, points: stroke.points.map(placePoint), color: '#274082', width: width * scale };
     });
     drawInk(canvas, strokes);
+    if (marker.mask) {
+      const ink = canvas.getContext('2d');
+      ink.save();
+      ink.globalCompositeOperation = 'destination-in';
+      ink.drawImage(marker.mask, 0, 0, canvas.width, canvas.height);
+      ink.restore();
+    }
   }
 
   function textMark(text) {
@@ -335,6 +362,107 @@
     const right = turnable[rightIndex] ?? last;
     const selectedSide = left.sheet.id === sheetId && left.side === side ? 'left' : 'right';
     return { left, right, rightIndex, selectedSide, allFaces: [first, ...turnable, last] };
+  }
+
+  // Measure inward from every cutout as well as the four canvas edges.
+  function fadePaperEdges(pixels, width, height, fade = 26) {
+    const distance = new Uint8Array(width * height);
+    for (let i = 0; i < distance.length; i++) {
+      if (pixels[4 * i + 3] < 128 || i % width === 0 || i < width) continue;
+      distance[i] = Math.min(fade, 1 + Math.min(distance[i - 1], distance[i - width]));
+    }
+    for (let i = distance.length - 1; i >= 0; i--) {
+      distance[i] = i % width === width - 1 || i >= distance.length - width ? 0
+        : Math.min(distance[i], 1 + Math.min(distance[i + 1], distance[i + width]));
+      const t = distance[i] / fade;
+      pixels[4 * i + 3] *= t * t * (3 - 2 * t);
+    }
+  }
+
+  // Distance and depth are fractions of one page. The outer 78% stays flat.
+  function spineDepth(distance) {
+    const t = Math.max(0, 1 - distance / 0.22);
+    return 0.019 * t * t * t;
+  }
+
+  function installSpineFilters() {
+    if (document.getElementById('spine-left')) return;
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.style.cssText = 'position:absolute;width:0;height:0;pointer-events:none';
+    svg.setAttribute('aria-hidden', 'true');
+    const map = document.createElement('canvas');
+    map.width = 650;
+    map.height = 1;
+    const ctx = map.getContext('2d');
+    const scale = 0.04;
+    for (const side of ['left', 'right']) {
+      for (let x = 0; x < map.width; x++) {
+        const u = x / (map.width - 1);
+        const depth = spineDepth(side === 'left' ? 1 - u : u);
+        const green = Math.round(255 * (0.5 - depth / scale));
+        ctx.fillStyle = `rgb(128, ${green}, 0)`;
+        ctx.fillRect(x, 0, 1, 1);
+      }
+      const filter = document.createElementNS(ns, 'filter');
+      filter.id = 'spine-' + side;
+      filter.setAttribute('primitiveUnits', 'objectBoundingBox');
+      filter.setAttribute('color-interpolation-filters', 'sRGB');
+      filter.innerHTML = `<feImage x="0" y="0" width="1" height="1" preserveAspectRatio="none" result="depth"/>
+        <feDisplacementMap in="SourceGraphic" in2="depth" scale="${scale}" xChannelSelector="R" yChannelSelector="G"/>`;
+      filter.firstElementChild.setAttribute('href', map.toDataURL());
+      svg.append(filter);
+    }
+    document.body.append(svg);
+  }
+
+  async function prepareArtworkMasks() {
+    installSpineFilters();
+    await Promise.allSettled([...Object.values(paper), marker].map(async design => {
+      const image = new Image();
+      image.src = design.src;
+      await image.decode();
+      const canvas = document.createElement('canvas');
+      const isMarker = design === marker;
+      canvas.width = isMarker ? 200 : 650;
+      canvas.height = isMarker ? 92 : 900;
+      const context = canvas.getContext('2d');
+      // Match the padded marker.png crop in .bookmark-art::before.
+      const height = isMarker ? canvas.height * 2.17 : canvas.height;
+      context.drawImage(image, 0, (canvas.height - height) * 0.48, canvas.width, height);
+      const mask = context.getImageData(0, 0, canvas.width, canvas.height);
+      fadePaperEdges(mask.data, canvas.width, canvas.height, isMarker ? 7 : 26);
+      context.putImageData(mask, 0, 0);
+      if (isMarker) {
+        marker.mask = canvas;
+        return;
+      }
+      context.globalCompositeOperation = 'source-in';
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      design.artworkMask = canvas.toDataURL();
+    }));
+  }
+
+  function renderArtwork(mask, layers, { sheet, side }) {
+    const design = paper[sheet.design] || paper.original;
+    const right = sheet.endpaper ? sheet.endpaper === 'last' : side === 'front';
+    const flip = `scale(${right ? -1 : 1}, ${sheet.paperFlipped ? -1 : 1})`;
+    const artwork = document.createElement('div');
+    artwork.className = 'page-artwork';
+    mask.style.mask = `url("${design.artworkMask || design.src}") center / contain no-repeat`;
+    // Mirror the paper mask, then undo the reflection for the drawing itself.
+    mask.style.transform = flip;
+    artwork.style.transform = flip;
+    artwork.style.filter = right ? 'url(#spine-right)' : 'url(#spine-left)';
+    if (!sheet.endpaper) {
+      // The arrow sits at the center of a 44px button on the outer bottom corner.
+      const x = 'calc(var(--arrow-inset, clamp(24px, 8%, 44px)) + 22px)';
+      const y = 'calc(100% - var(--arrow-bottom, clamp(18px, 5%, 32px)) - 22px)';
+      const center = right ? `calc(100% - ${x})` : x;
+      artwork.style.maskImage = `radial-gradient(circle at ${center} ${y}, transparent var(--arrow-clear, 30px), black var(--arrow-fade, 52px))`;
+    }
+    artwork.append(...layers);
+    mask.replaceChildren(artwork);
   }
 
   function drawPaperArt(image, { sheet, side }) {
@@ -427,6 +555,6 @@
   }
 
   window.BookData = { publishedKey, draftKey, paper, arrowArt, newBook, newSheet, faces, endpaperFaces, fetchBook, saveBook, drawInk, textMark, bookmarkMark, bookmarkColor, bookmarkProtrusion, bookmarkSymbolLayout, drawBookmarkSymbol, traceSelection,
-    rightFaceIndex, openSpread, drawPaperArt, bookBackdrop, setEndpaperBacking, bookmarkInset, bookmarkSlots,
+    rightFaceIndex, openSpread, facingLayers, spineDepth, drawPaperArt, prepareArtworkMasks, renderArtwork, bookBackdrop, setEndpaperBacking, bookmarkInset, bookmarkSlots,
     bookmarkPlacement, placeBookmark, layers, layerStrokes, storeImage, prepareImages, placeImage, imageMark };
 })();
