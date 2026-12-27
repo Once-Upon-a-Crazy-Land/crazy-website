@@ -59,7 +59,9 @@ test("the book and authenticated editor are the only pages served", async (t) =>
     const font = await request("/book-assets/BATMOS.TTF", { method: "HEAD" });
     assert.match(font.headers.get("content-type"), /^font\/ttf(?:;|$)/);
     const stylesheet = await request("/book-assets/page-content.css");
-    assert.match(await stylesheet.text(), /url\("\/book-assets\/BATMOS\.TTF"\)/);
+    const css = await stylesheet.text();
+    assert.match(css, /url\("\/book-assets\/BATMOS\.TTF"\)/);
+    assert.match(css, /\.paper-image > img\s*\{[^}]*opacity:\s*0\.[1-9]/);
     const health = await request("/health");
     assert.equal(health.status, 200);
     assert.equal((await health.json()).ok, true);
