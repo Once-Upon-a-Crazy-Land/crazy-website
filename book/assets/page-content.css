@@ -29,8 +29,7 @@
   width: 100%;
   height: auto;
   object-fit: contain;
-  /* Let the underlying parchment grain continue through the illustration. */
-  opacity: 0.84;
+  filter: url(#paper-grain);
 }
 
 .page-bookmark {

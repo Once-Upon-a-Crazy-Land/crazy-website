@@ -61,7 +61,11 @@ test("the book and authenticated editor are the only pages served", async (t) =>
     const stylesheet = await request("/book-assets/page-content.css");
     const css = await stylesheet.text();
     assert.match(css, /url\("\/book-assets\/BATMOS\.TTF"\)/);
-    assert.match(css, /\.paper-image > img\s*\{[^}]*opacity:\s*0\.[1-9]/);
+    const imageStyle = css.match(/\.paper-image > img\s*\{([^}]*)\}/)?.[1] ?? "";
+    assert.doesNotMatch(imageStyle, /opacity/);
+    assert.match(imageStyle, /filter: url\(#paper-grain\)/);
+    const script = await (await request("/book-assets/book-data.js")).text();
+    assert.match(script, /<feComposite in="grain" in2="SourceGraphic" operator="atop"/);
     const health = await request("/health");
     assert.equal(health.status, 200);
     assert.equal((await health.json()).ok, true);

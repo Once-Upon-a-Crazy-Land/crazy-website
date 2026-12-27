@@ -391,6 +391,14 @@
     const svg = document.createElementNS(ns, 'svg');
     svg.style.cssText = 'position:absolute;width:0;height:0;pointer-events:none';
     svg.setAttribute('aria-hidden', 'true');
+    // Only the texture is translucent. Source-atop preserves the illustration's alpha.
+    svg.innerHTML = `<filter id="paper-grain" primitiveUnits="objectBoundingBox" color-interpolation-filters="sRGB">
+      <feImage href="${paper.original.src}" x="-0.1" y="-0.1" width="1.2" height="1.2" preserveAspectRatio="none"/>
+      <feComponentTransfer result="grain">
+        <feFuncA type="linear" slope="0.16"/>
+      </feComponentTransfer>
+      <feComposite in="grain" in2="SourceGraphic" operator="atop"/>
+    </filter>`;
     const map = document.createElement('canvas');
     map.width = 650;
     map.height = 1;
