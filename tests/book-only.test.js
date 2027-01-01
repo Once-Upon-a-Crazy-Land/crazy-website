@@ -191,6 +191,9 @@ test("the book and authenticated editor are the only pages served", async (t) =>
       runInNewContext(await readFile(join(__dirname, "../book/assets/book-data.js"), "utf8"), fixture);
       const book = fixture.window.BookData.newBook();
       const page = book.sheets[0].front;
+      page.scrollable = true;
+      page.height = 2340;
+      book.endpapers.first.front.scrollable = true;
       page.text.value = "Shared book text";
       page.strokes.push({ points: [[0.2, 0.3]], width: 8, color: "#222222" });
       page.bookmarks.push({ id: "shared-tab", label: "Shared bookmark", edge: "right", position: 0.4 });
@@ -236,7 +239,12 @@ test("the book and authenticated editor are the only pages served", async (t) =>
 
       const visitorBook = await request("/api/book");
       assert.equal(visitorBook.headers.get("cache-control"), "no-store");
-      const visitorPage = (await visitorBook.json()).book.sheets[0].front;
+      const published = (await visitorBook.json()).book;
+      const visitorPage = published.sheets[0].front;
+      assert.equal(visitorPage.scrollable, true);
+      assert.equal(visitorPage.height, 2340);
+      assert.equal(published.endpapers.first.front.scrollable, true);
+      assert.equal(published.sheets[0].back.scrollable, undefined);
       assert.deepEqual(visitorPage, JSON.parse(JSON.stringify(page)));
       const visitorImage = await request(publicImage);
       assert.equal(visitorImage.headers.get("content-type"), "image/png");
