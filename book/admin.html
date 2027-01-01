@@ -133,7 +133,8 @@
       position: relative;
       grid-row: 1;
       min-width: 0;
-      aspect-ratio: var(--page-ratio);
+      width: 100%;
+      aspect-ratio: 650 / var(--paper-height, 900);
       container-type: inline-size;
       isolation: isolate;
       touch-action: none;
@@ -142,6 +143,19 @@
     .page-stage.page-left { grid-column: 1; }
     .page-stage.page-right { grid-column: 2; }
     .page-stage[data-tool="select"] { touch-action: pan-y; }
+    .editor-spread { align-items: start; container-type: inline-size; }
+    .editor-spread .book-cover { top: calc(450 / 1300 * 100cqw); }
+    .editor-spread .paper-stacks { bottom: auto; height: calc(900 / 1300 * 100cqw); }
+    .page-stage .page-art, .page-stage .page-stitches { object-fit: fill; }
+    html:has(.page-resize:focus) { overflow-anchor: none; }
+    .page-resize {
+      position: absolute; z-index: 6; left: 50%; bottom: -14px;
+      transform: translateX(-50%); touch-action: none; cursor: ns-resize;
+      border: 1px solid var(--selection-edge); border-radius: 14px;
+      padding: 4px 12px; background: var(--toolbar); color: var(--text);
+      font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums;
+    }
+    .page-resize:hover, .page-resize:focus-visible { background: var(--selection); }
     .page-stage[data-tool="pen"], .page-stage[data-tool="eraser"] { cursor: crosshair; }
     .page-stage > canvas, .marks, .spread-stitches, .spread-arrows {
       position: absolute;
@@ -263,6 +277,7 @@
           <button type="button" id="spread-next" aria-label="Next spread" title="Next spread">↓</button>
         </div>
         <label>Sheet name<input id="page-name" maxlength="70"></label>
+        <label><input type="checkbox" id="scroll-page"> Scrollable side (drag bottom edge)</label>
         <label>Paper for both sides
           <select id="paper">
             <option value="original">Rounded parchment</option>

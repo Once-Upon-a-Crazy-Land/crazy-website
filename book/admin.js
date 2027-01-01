@@ -187,6 +187,7 @@ function renderPageSettings() {
   byId('open-book').href = `/?page=${encodeURIComponent(sheetId)}&side=${side}`;
   const selection = new URLSearchParams({ page: sheetId, side });
   history.replaceState(null, '', `${location.pathname}?${selection}`);
+  byId('scroll-page').checked = page().scrollable === true;
   byId('page-name').value = sheet().title;
   byId('paper').value = sheet().design;
   byId('bookmarks-title').textContent = activeView.position === 'left' ? 'Left page bookmarks' : 'Right page bookmarks';
@@ -358,7 +359,9 @@ function refreshFacingLayers(source) {
   if (!target) return;
   const offset = source.position === 'left' ? -1 : 1;
   const old = new Map(Array.from(target.querySelectorAll('[data-facing]'), node => [node.dataset.layer, node]));
-  for (const { layer, item } of BookData.facingLayers(contentFor(source), offset)) {
+  const independent = contentFor(source).scrollable || contentFor(otherView(source)).scrollable;
+  const projections = independent ? [] : BookData.facingLayers(contentFor(source), offset);
+  for (const { layer, item } of projections) {
     let mark = old.get(layer.id);
     if (layer.type === 'text') {
       mark?.remove();
@@ -392,7 +395,8 @@ function renderArtwork(view) {
       mark = document.createElement('canvas');
       mark.className = 'paper-ink';
       mark.width = 650;
-      mark.height = 900;
+      mark.height = BookData.pageHeight(content);
+      mark.pageUnitHeight = 900;
       mark.setAttribute('aria-label', layer.name + ' drawing');
     } else if (layer.type === 'text') {
       mark = editorTextMark(content.text);
@@ -409,7 +413,15 @@ function renderArtwork(view) {
     mark.dataset.layer = layer.id;
     view.layerNodes.set(layer.id, mark);
   }
-  BookData.renderArtwork(view.artwork, view.layerNodes.values(), openedSpread[view.position]);
+  BookData.renderArtwork(view.artwork, view.layerNodes.values(), openedSpread[view.position], true);
+  const area = view.artwork.querySelector('.edit-area');
+  view.stage.editArea = area;
+  (area ?? view.stage).append(view.outline);
+  const height = BookData.pageHeight(content);
+  view.outline.style.height = height / 9 + '%';
+  view.outline.pageUnitHeight = area ? 900 : undefined;
+  view.handle.hidden = !area;
+  displayHeight(view, height);
   refreshFacingLayers(view);
   if (otherView(view).layerNodes.size) refreshFacingLayers(otherView(view));
   for (const layer of BookData.layers(content)) {
@@ -452,6 +464,15 @@ function moveLayer(direction) {
   }, 'Layer order saved.');
 }
 
+function visibleCenter(content) {
+  const area = views.find(view => contentFor(view) === content)?.stage.editArea;
+  if (!area) return 0.5;
+  const { top, height } = area.getBoundingClientRect();
+  const bottom = top + height * area.limit;
+  const center = (Math.max(0, top) + Math.min(innerHeight, bottom)) / 2;
+  return clamp((center - top) / height, 0.1, area.limit - 0.1);
+}
+
 async function importImages(files, content) {
   let added = 0;
   let failed = 0;
@@ -469,7 +490,7 @@ async function importImages(files, content) {
       const before = layerSnapshot(content);
       BookData.layers(content).push({
         id, type: 'image', name: file.name.slice(0, 70), visible: true,
-        x: 0.5, y: 0.5, width: Math.min(0.65, 0.65 * aspect * 900 / 650), aspect, scale: 1
+        x: 0.5, y: visibleCenter(content), width: Math.min(0.65, 0.65 * aspect * 900 / 650), aspect, scale: 1
       });
       if (!(gesture || bookmarkStroke || lassoGesture)) {
         selectedLayers.set(content, id);
@@ -535,7 +556,8 @@ function renderMarks() {
   const { allFaces, rightIndex } = openedSpread;
   const items = { left: [], right: [] };
   const records = allFaces.flatMap((face, index) => face.content.bookmarks.map(bookmark => ({ face, index: index - 1, bookmark })));
-  const { width, height } = views[0].stage.getBoundingClientRect();
+  const { width } = views[0].stage.getBoundingClientRect();
+  const height = width * 900 / 650;
   for (const { mark, edge, slot } of BookData.bookmarkSlots(records, width, height)) {
     const onLeft = mark.index < rightIndex;
     const position = onLeft ? 'left' : 'right';
@@ -543,7 +565,7 @@ function renderMarks() {
     const tab = BookData.bookmarkMark(mark.bookmark, mark.face.sheet.id, mark.face.side);
     tab.dataset.covered = 'false';
     tab.setAttribute('aria-label', mark.bookmark.label.trim() || 'Bookmark');
-    BookData.placeBookmark(tab, BookData.bookmarkPlacement(edge, slot, width, height, onLeft));
+    BookData.placeBookmark(tab, BookData.bookmarkPlacement(edge, slot, width, height * BookData.pageHeight(mark.face.content) / 900, onLeft));
     items[position].push(tab);
   }
 
@@ -635,6 +657,12 @@ function setTool(next, surface = 'page') {
   }
 }
 
+function editRect(surface) {
+  if (!surface.editArea) return surface.getBoundingClientRect();
+  const { top, left, width, height } = surface.editArea.getBoundingClientRect();
+  return { top, left, width, height, limit: surface.editArea.limit };
+}
+
 function surfacePoint(rect, event, position) {
   const x = (event.clientX - rect.left) / rect.width;
   const distance = Math.abs(x - (position === 'left' ? 1 : 0));
@@ -642,7 +670,7 @@ function surfacePoint(rect, event, position) {
   return [
     Math.round(clamp(x,
       position === 'right' ? -1 : 0, position === 'left' ? 2 : 1) * 10000) / 10000,
-    Math.round(clamp((event.clientY - rect.top) / rect.height - depth, 0, 1) * 10000) / 10000
+    Math.round(clamp((event.clientY - rect.top) / rect.height - depth, 0, rect.limit ?? 1) * 10000) / 10000
   ];
 }
 
@@ -696,7 +724,7 @@ function mousePressure(drawing, sample) {
 
 function collectInk(drawing, surface, event) {
   const { stroke: { points, erase }, layout: bookmarkDrawing } = drawing;
-  const rect = surface.getBoundingClientRect();
+  const rect = surface.editArea ? editRect(surface) : surface.getBoundingClientRect();
   const samples = event.getCoalescedEvents?.();
   for (const sample of samples?.length ? samples : [event]) {
     const position = surfacePoint(rect, sample, drawing.position);
@@ -732,14 +760,14 @@ function bookmarkPoint([x, y]) {
 
 function lassoPoint(surface, event) {
   const side = views.find(view => view.stage === surface)?.position;
-  const position = surfacePoint(surface.getBoundingClientRect(), event, side);
+  const position = surfacePoint(editRect(surface), event, side);
   return surface === bookmarkCanvas ? bookmarkPoint(position) : position;
 }
 
 function lassoBounds(polygon) {
   return polygon.reduce(([left, top, right, bottom], [x, y]) => [
     Math.min(left, x), Math.min(top, y), Math.max(right, x), Math.max(bottom, y)
-  ], [1, 1, 0, 0]);
+  ], [1, Infinity, 0, 0]);
 }
 
 function containsLassoPoint(polygon, [x, y]) {
@@ -800,7 +828,7 @@ function clearLasso() {
 
 function bindLasso(surface, outline, view) {
   surface.addEventListener('pointerdown', event => {
-    if (event.target.closest('.turn')) return;
+    if (event.target.closest('.turn, .page-resize')) return;
     if (tool !== 'lasso' || isPenEraser(event)) return;
     if (event.button !== 0 || gesture || bookmarkStroke || lassoGesture || isIgnoredTouch(event)) return;
     if (view ? !activatePage(view) : !bookmark()) return;
@@ -836,7 +864,7 @@ function bindLasso(surface, outline, view) {
     } else {
       const [left, top, right, bottom] = lassoBounds(lassoSelection.polygon);
       const [x, y] = lassoGesture.start;
-      lassoGesture.offset = [clamp(point[0] - x, -left, 1 - right), clamp(point[1] - y, -top, 1 - bottom)];
+      lassoGesture.offset = [clamp(point[0] - x, -left, 1 - right), clamp(point[1] - y, -top, (surface.editArea?.limit ?? 1) - bottom)];
       scheduleDraw(lassoSelection.render);
     }
     scheduleDraw(renderLassoOutline);
@@ -882,7 +910,7 @@ function startImageDrag(view, mark, event) {
   const layer = selectedLayer();
   const content = contentFor(view);
   const before = layerSnapshot(content);
-  const rect = view.stage.getBoundingClientRect();
+  const rect = editRect(view.stage);
   const [x, y] = surfacePoint(rect, event, view.position);
   const resize = event.target.closest('.image-resize');
   const radius = Math.hypot((x - layer.x) * rect.width, (y - layer.y) * rect.height);
@@ -904,7 +932,7 @@ function dragImage(gesture, x, y, rect) {
   } else {
     const start = activeView.position === 'right' ? -1 : 0;
     item.x = clamp(x - gesture.offsetX, start + 0.03, start + 1.97);
-    item.y = clamp(y - gesture.offsetY, 0.03, 0.97);
+    item.y = clamp(y - gesture.offsetY, 0.03, (rect.limit ?? 1) - 0.03);
   }
   BookData.placeImage(mark, item);
   refreshFacingLayers(activeView);
@@ -976,6 +1004,7 @@ function extendSpreadStroke(view, drawing, event) {
   collectInk(drawing, view.stage, event);
   const offset = view.position === 'left' ? -1 : 1;
   const across = otherView(view);
+  if (contentFor(view).scrollable || contentFor(across).scrollable) return;
   if (!drawing.peer) {
     const reachesSpine = stroke.points.slice(start).some(([x]) =>
       (offset < 0 ? 1 - x : x) <= stroke.width / 650);
@@ -999,7 +1028,60 @@ function extendSpreadStroke(view, drawing, event) {
   scheduleDraw(drawing.redrawPeer);
 }
 
+function displayHeight(view, height) {
+  view.height = height;
+  view.stage.style.setProperty('--paper-height', height);
+  if (view.stage.editArea) view.stage.editArea.limit = height / 900;
+  view.handle.textContent = '↕ ' + height + ' px';
+  view.handle.setAttribute('aria-valuenow', height);
+}
+
+function commitHeight(view, height) {
+  const content = contentFor(view);
+  if (height === BookData.pageHeight(content)) return;
+  content.height = height;
+  clearLasso();
+  renderArtwork(view);
+  renderMarks();
+  save('Page height saved.');
+}
+
+function bindHeightHandle(view) {
+  const handle = document.createElement('div');
+  view.handle = handle;
+  handle.className = 'page-resize';
+  handle.hidden = true;
+  handle.tabIndex = 0;
+  handle.title = 'Drag up or down to resize this page';
+  handle.setAttribute('role', 'slider');
+  handle.setAttribute('aria-label', view.position + ' page height');
+  handle.setAttribute('aria-orientation', 'vertical');
+  handle.setAttribute('aria-valuemin', '900');
+  handle.setAttribute('aria-valuemax', '3600');
+  view.stage.append(handle);
+  handle.addEventListener('pointerdown', event => {
+    event.stopPropagation();
+    if (event.button !== 0 || gesture || bookmarkStroke || lassoGesture || !activatePage(view)) return;
+    event.preventDefault();
+    clearLasso();
+    handle.focus({ preventScroll: true });
+    gesture = {
+      kind: 'resize', pointer: event.pointerId, height: view.height,
+      startY: event.clientY, width: view.stage.getBoundingClientRect().width
+    };
+    view.stage.setPointerCapture(event.pointerId);
+  });
+  handle.addEventListener('keydown', event => {
+    const step = event.shiftKey ? 100 : 10;
+    const heights = { ArrowUp: view.height - step, ArrowDown: view.height + step, Home: 900, End: 3600 };
+    if (!Object.hasOwn(heights, event.key) || gesture || !activatePage(view)) return;
+    event.preventDefault();
+    commitHeight(view, clamp(heights[event.key], 900, 3600));
+  });
+}
+
 function bindPageStage(view) {
+  bindHeightHandle(view);
   const { stage, marks, outline } = view;
   outline.style.filter = 'url(#spine-' + view.position + ')';
   const redraw = () => renderInk(view);
@@ -1008,7 +1090,8 @@ function bindPageStage(view) {
   stage.addEventListener('pointerdown', event => {
     if (event.target.closest('.turn')) return;
     const penEraser = isPenEraser(event);
-    if (gesture || bookmarkStroke || lassoGesture || isIgnoredTouch(event) || (event.button !== 0 && !penEraser)) return;
+    if (gesture || bookmarkStroke || lassoGesture || isIgnoredTouch(event)) return;
+    if (event.button !== 0 && !penEraser) return;
     const owner = tool === 'select' && !penEraser && event.target.closest('[data-facing]') ? otherView(view) : view;
     if (!activatePage(owner)) return;
     stage.focus({ preventScroll: true });
@@ -1038,7 +1121,7 @@ function bindPageStage(view) {
       addStroke(strokes, stroke);
       redraw();
     } else if (event.target.closest('.editor-text')) {
-      const [x, y] = surfacePoint(owner.stage.getBoundingClientRect(), event, owner.position);
+      const [x, y] = surfacePoint(editRect(owner.stage), event, owner.position);
       const text = page().text;
       gesture = { pointer: event.pointerId, kind: 'text', offsetX: x - text.x, offsetY: y - text.y };
     } else {
@@ -1049,6 +1132,11 @@ function bindPageStage(view) {
 
   stage.addEventListener('pointermove', event => {
     if (gesture?.pointer !== event.pointerId) return;
+    if (gesture.kind === 'resize') {
+      const delta = (event.clientY - gesture.startY) * 650 / gesture.width;
+      displayHeight(view, clamp(Math.round(gesture.height + delta), 900, 3600));
+      return;
+    }
     if (gesture.kind === 'ink') {
       extendSpreadStroke(view, gesture, event);
       scheduleDraw(redraw);
@@ -1059,7 +1147,7 @@ function bindPageStage(view) {
       return;
     }
 
-    const rect = activeView.stage.getBoundingClientRect();
+    const rect = editRect(activeView.stage);
     const [x, y] = surfacePoint(rect, event, activeView.position);
     if (gesture.kind === 'imageMove' || gesture.kind === 'imageZoom') {
       dragImage(gesture, x, y, rect);
@@ -1067,7 +1155,7 @@ function bindPageStage(view) {
       const text = page().text;
       const start = activeView.position === 'right' ? -1 : 0;
       text.x = clamp(x - gesture.offsetX, start + 0.05, start + 1.25);
-      text.y = clamp(y - gesture.offsetY, 0.05, 0.85);
+      text.y = clamp(y - gesture.offsetY, 0.05, rect.limit ? rect.limit - 0.05 : 0.85);
       renderText(activeView);
     }
   });
@@ -1077,7 +1165,10 @@ function bindPageStage(view) {
       if (gesture?.pointer !== event.pointerId) return;
       const finished = gesture;
       gesture = null;
-      if (finished.kind === 'imageMove' || finished.kind === 'imageZoom') {
+      if (finished.kind === 'resize') {
+        if (eventName === 'pointerup') commitHeight(view, view.height);
+        else displayHeight(view, finished.height);
+      } else if (finished.kind === 'imageMove' || finished.kind === 'imageZoom') {
         finishImageDrag(finished, eventName !== 'pointerup');
       } else if (finished.kind === 'bookmark') {
         finishBookmarkDrag(finished, eventName !== 'pointerup');
@@ -1136,6 +1227,12 @@ byId('page-name').addEventListener('input', event => {
   sheet().title = event.target.value;
   BookData.drawPaperArt(activeView.paper, openedSpread[activeView.position]);
   renderPageList();
+  save();
+});
+byId('scroll-page').addEventListener('change', event => {
+  clearLasso();
+  page().scrollable = event.target.checked;
+  renderSpread();
   save();
 });
 byId('paper').addEventListener('change', event => {
