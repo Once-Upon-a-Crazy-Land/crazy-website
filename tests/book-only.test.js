@@ -353,20 +353,28 @@ test("the book and authenticated editor are the only pages served", async (t) =>
   });
 });
 
-test("turning strips replace scrolling with a static crop at the reader's offset", async () => {
+test("turning pages retain the parchment filter, scrollbar space and fractional reading position", async () => {
   const html = await readFile(join(__dirname, "../book/book-turn.html"), "utf8");
-  const start = html.indexOf("    function freezeScroll(");
-  const freeze = runInNewContext("(" + html.slice(start, html.indexOf("\n    }", start) + 6) + ")");
-  for (const [height, scrollTop, top] of [[600, 900, "-150%"], [600, 0, "0%"], [0, 0, "0%"]]) {
-    const area = { style: {} };
-    const copy = { querySelector: () => area, replaceWith(node) { this.replacement = node; } };
-    const viewport = { clientHeight: height, scrollTop, clientWidth: 390, offsetWidth: 400 };
-    freeze({ querySelector: () => copy }, viewport);
-    assert.equal(copy.replacement, area);
-    assert.equal(area.style.top, top);
-    assert.equal(area.style.width, "97.5%");
-    assert.equal(viewport.scrollTop, scrollTop);
+  assert.doesNotMatch(html, /\.turn-crop[^{}]*\{[^}]*filter:\s*none/);
+  assert.match(html, /\.page-scroll\s*\{[^}]*scrollbar-gutter:\s*stable/);
+  const reader = { scrollPositions: new WeakMap() };
+  for (const name of ["rememberScroll", "freezeScroll", "restoreScroll"]) {
+    const start = html.indexOf("    function " + name + "(");
+    runInNewContext(html.slice(start, html.indexOf("\n    }", start) + 6), reader);
   }
+  const face = {};
+  const viewport = { scrollTop: 750.75, getBoundingClientRect: () => ({ height: 500.5 }) };
+  reader.rememberScroll(face, viewport);
+  const copy = { style: {}, firstElementChild: { style: {} } };
+  reader.freezeScroll(face, copy);
+  assert.equal(copy.style.overflow, "hidden");
+  assert.equal(copy.firstElementChild.style.top, "-150%");
+  reader.freezeScroll({}, copy);
+  assert.equal(copy.firstElementChild.style.top, "0%");
+  const landing = { scrollTop: 0, getBoundingClientRect: () => ({ height: 400 }) };
+  reader.restoreScroll(face, landing);
+  assert.equal(landing.scrollTop, 600);
+  assert.equal(viewport.scrollTop, 750.75);
 });
 
 test("rapid turns overlap and reverse the newest leaf without skipping the first", async () => {
