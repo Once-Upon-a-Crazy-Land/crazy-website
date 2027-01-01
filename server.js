@@ -863,10 +863,16 @@ function bookImageIds(book) {
 
 function publicBook(book) {
   if (!book) return null;
-  const side = ({ text, strokes, bookmarks, layers }) => {
-    if (!layers) return { text, strokes, bookmarks };
+  const side = ({ text, strokes, bookmarks, layers, scrollable, height }) => {
+    const layout = {};
+    if (scrollable === true) {
+      layout.scrollable = true;
+      if (Number.isFinite(height)) layout.height = height;
+    }
+    if (!layers) return { text, strokes, bookmarks, ...layout };
     const visible = layers.filter((layer) => layer.visible);
     return {
+      ...layout,
       text: visible.some((layer) => layer.id === "text") ? text : { ...text, value: "" },
       strokes: visible.some((layer) => layer.id === "ink") ? strokes : [],
       bookmarks,
