@@ -93,6 +93,8 @@
     }
 
     .sheet-strip .page-left { transform: scaleX(-1); }
+    /* Avoid running the grain filter on a tall image for every moving strip. */
+    .turn-crop .paper-image > img { filter: none; }
 
     .book-cover {
       transform: translate(calc(-50% + clamp(3px, 0.5vw, 8px)), calc(-50% + clamp(3px, 0.4vw, 6px))) scaleY(0.94);
@@ -236,11 +238,12 @@
       return target >= 0 && target < faces.length;
     }
 
-    function inkImage(strokes) {
+    function inkImage(strokes, height) {
       if (!inkImages.has(strokes)) {
         const imageCanvas = document.createElement('canvas');
         imageCanvas.width = 650;
-        imageCanvas.height = 900;
+        imageCanvas.height = height;
+        imageCanvas.pageUnitHeight = 900;
         BookData.drawInk(imageCanvas, strokes);
         inkImages.set(strokes, imageCanvas.toDataURL('image/png'));
       }
@@ -252,7 +255,7 @@
       return image;
     }
 
-    function textImage(text) {
+    function textImage(text, height = 900) {
       if (!textImages.has(text)) {
         const sample = document.createElement('div');
         sample.style.cssText = 'position:fixed;left:-10000px;top:0;width:650px;height:900px;container-type:inline-size;visibility:hidden';
@@ -263,7 +266,7 @@
         try {
           const canvas = document.createElement('canvas');
           canvas.width = 1300;
-          canvas.height = 1800;
+          canvas.height = height * 2;
           const context = canvas.getContext('2d');
           const style = getComputedStyle(mark);
           const transform = new DOMMatrix(style.transform === 'none' ? undefined : style.transform);
@@ -325,10 +328,10 @@
         if (!item.visible) continue;
         if (item.type === 'ink') {
           const strokes = BookData.layerStrokes(content, item);
-          if (strokes.length) decorations.push(inkImage(strokes));
+          if (strokes.length) decorations.push(inkImage(strokes, BookData.pageHeight(content)));
         } else if (item.type === 'text' && content.text.value) {
           // Reuse the same pixels on the resting page and every turning strip.
-          decorations.push(textImage(content.text));
+          decorations.push(textImage(content.text, BookData.pageHeight(content)));
         } else if (item.type === 'image') {
           decorations.push(BookData.imageMark(item));
         }
@@ -336,7 +339,7 @@
       const index = face === lastEndpaper ? faces.length : faces.indexOf(face);
       const offset = index % 2 === 0 ? -1 : 1;
       const neighbor = faceAt(index + offset).content;
-      for (const { layer: other, item } of BookData.facingLayers(neighbor, offset)) {
+      for (const { layer: other, item } of content.scrollable || neighbor.scrollable ? [] : BookData.facingLayers(neighbor, offset)) {
         if (other.type === 'text') {
           if (!facingText.has(neighbor.text)) facingText.set(neighbor.text, item);
           decorations.push(textImage(facingText.get(neighbor.text)));
@@ -436,9 +439,9 @@
     function mountTurningBookmarks(turn, spread) {
       if (!turn.movingBookmarks.length || turn.bookmarkSpread === spread) return;
       turn.bookmarkSpread = spread;
-      const { stripSize, crossSize } = spread;
-      const width = stripSize * stripCount;
-      const stripAt = radial => Math.max(0, Math.min(Math.floor(radial / stripSize), stripCount - 1));
+      const { width, crossSize } = spread;
+      const stripSize = width / turn.slices.length;
+      const stripAt = radial => Math.max(0, Math.min(Math.floor(radial / stripSize), turn.slices.length - 1));
       for (const slice of turn.slices) {
         for (const rail of Object.values(slice.bookmarkRails)) rail.remove();
         slice.bookmarkRails = {};
@@ -499,25 +502,42 @@
     function measureSpread() {
       const left = leftPage.getBoundingClientRect();
       const right = rightPage.getBoundingClientRect();
-      const stripSize = right.width / stripCount;
       sheet.style.setProperty('--page-width', `${right.width}px`);
       sheet.style.setProperty('--page-height', `${right.height}px`);
-      sheet.style.setProperty('--strip-size', `${stripSize}px`);
 
       return {
         hinge: (left.right + right.left) / 2,
         crossCenter: right.top + right.height / 2,
         crossSize: right.height,
-        stripSize,
+        width: right.width,
         halfGutter: (right.left - left.right) / 2,
         camera: Math.max(right.width, right.height) * 7.8
       };
     }
 
-    function copyFace(page, content) {
+    function freezeScroll(layer, viewport) {
+      // Cloning a scroller resets its offset and creates a separate scroll surface
+      // per strip. Keep only the artwork, clipped by the existing paper mask.
+      const copy = layer.querySelector('.page-scroll');
+      const area = copy.querySelector('.page-artwork');
+      const height = viewport.clientHeight;
+      const offset = height ? viewport.scrollTop / height : 0;
+      area.className = 'page-artwork turn-crop';
+      area.style.cssText = 'position:absolute;overflow:visible;height:100%';
+      area.style.top = -offset * 100 + '%';
+      if (viewport.offsetWidth) area.style.width = viewport.clientWidth / viewport.offsetWidth * 100 + '%';
+      copy.replaceWith(area);
+    }
+
+    function copyFace(page, source) {
       const face = page.cloneNode(false);
       const pageContent = page.querySelector('.page-content').cloneNode(false);
-      pageContent.append(createPaperLayer(content));
+      const layer = createPaperLayer(source);
+      if (source.content.scrollable === true) {
+        const mounted = Array.from(page.querySelectorAll('.paper-layer')).find(item => layerFaces.get(item) === source);
+        freezeScroll(layer, (mounted ?? layer).querySelector('.page-scroll'));
+      }
+      pageContent.append(layer);
       face.append(pageContent);
       return face;
     }
@@ -530,7 +550,8 @@
 
       // Clip copies of the real page into strips so every part of its content
       // follows the same bend as the paper.
-      for (let index = 0; index < stripCount; index++) {
+      const count = firstFace.content.scrollable || secondFace.content.scrollable ? 20 : stripCount;
+      for (let index = 0; index < count; index++) {
         const strip = document.createElement('div');
         strip.className = 'sheet-strip';
         strip.style.setProperty('--strip-index', index);
@@ -562,7 +583,8 @@
 
     function drawSheet(turn, progress, spread) {
       const { direction, slices } = turn;
-      const { stripSize, halfGutter, camera } = spread;
+      const { halfGutter, camera } = spread;
+      const stripSize = spread.width / slices.length;
       const swing = Math.PI * progress;
       const lift = Math.sin(progress * Math.PI);
       const bend = lift ** 1.15;
@@ -572,7 +594,7 @@
       mountTurningBookmarks(turn, spread);
 
       slices.forEach(({ strip, frontFace, backFace }, index) => {
-        const position = (index + 0.5) / stripCount;
+        const position = (index + 0.5) / slices.length;
         const angle = swing + bend * 1.22 * (position - 0.28);
         const radialSlope = Math.cos(angle);
         const depthSlope = Math.sin(angle);
@@ -586,8 +608,10 @@
         placeStrip(strip, spread, direction, distance, depth, radialSlope, depthSlope);
         strip.style.zIndex = String(layer);
         if (turn.movingBookmarks.length) strip.classList.toggle('front-facing', facingFront);
-        frontFace.hidden = !facingFront;
-        backFace.hidden = facingFront;
+        if (frontFace.hidden === facingFront) {
+          frontFace.hidden = !facingFront;
+          backFace.hidden = facingFront;
+        }
         projectedDistance = nextProjectedDistance;
         distance = nextDistance;
         depth = nextDepth;
@@ -633,6 +657,7 @@
 
       const element = document.createElement('div');
       element.className = 'turn-frame';
+      element.style.setProperty('--strip-size', `calc(var(--page-width) / ${slices.length})`);
       const paper = document.createElement('div');
       paper.className = 'turn-pages';
       paper.append(...slices.map(({ strip }) => strip));

@@ -5,6 +5,36 @@ const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { test } = require("node:test");
 const { runInNewContext } = require("node:vm");
+const { spawn } = require("node:child_process");
+const { once } = require("node:events");
+const { createInterface } = require("node:readline");
+
+test("Windows launcher serves an isolated editable preview", {
+  skip: process.platform !== "win32", timeout: 20000
+}, async t => {
+  const child = spawn("cmd.exe", ["/d", "/c", 'call "Start Preview.bat" --test'], {
+    cwd: join(__dirname, ".."), windowsVerbatimArguments: true, windowsHide: true
+  });
+  t.after(() => child.stdin.end("stop\n"));
+  const output = createInterface({ input: child.stdout });
+  const [line] = await once(output, "line");
+  assert.match(line, /^Admin: http:\/\/127\.0\.0\.1:\d+\/admin$/);
+  const { origin } = new URL(line.slice(7));
+  const request = (path, options) => fetch(origin + path, options);
+  assert.match(await (await request("/admin")).text(), /id="scroll-page"/);
+  assert.match(await (await request("/admin/book-editor.js")).text(), /Local preview/);
+  assert.equal((await request("/")).status, 200);
+  assert.equal((await request("/server.js")).status, 404);
+  const initial = await (await request("/api/admin/book")).json();
+  assert.equal(initial.book, null);
+  const update = {
+    method: "PUT", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ revision: initial.revision, updateId: randomUUID(), book: { scrollable: true } })
+  };
+  assert.equal((await request("/api/admin/book", update)).status, 200);
+  assert.equal((await request("/api/admin/book", update)).status, 409);
+  assert.equal((await (await request("/api/book")).json()).book.scrollable, true);
+});
 
 test("the book and authenticated editor are the only pages served", async (t) => {
   const storageDir = await mkdtemp(join(tmpdir(), "crazyland-book-test-"));
@@ -315,6 +345,22 @@ test("the book and authenticated editor are the only pages served", async (t) =>
   });
 });
 
+test("turning strips replace scrolling with a static crop at the reader's offset", async () => {
+  const html = await readFile(join(__dirname, "../book/book-turn.html"), "utf8");
+  const start = html.indexOf("    function freezeScroll(");
+  const freeze = runInNewContext("(" + html.slice(start, html.indexOf("\n    }", start) + 6) + ")");
+  for (const [height, scrollTop, top] of [[600, 900, "-150%"], [600, 0, "0%"], [0, 0, "0%"]]) {
+    const area = { style: {} };
+    const copy = { querySelector: () => area, replaceWith(node) { this.replacement = node; } };
+    const viewport = { clientHeight: height, scrollTop, clientWidth: 390, offsetWidth: 400 };
+    freeze({ querySelector: () => copy }, viewport);
+    assert.equal(copy.replacement, area);
+    assert.equal(area.style.top, top);
+    assert.equal(area.style.width, "97.5%");
+    assert.equal(viewport.scrollTop, scrollTop);
+  }
+});
+
 test("rapid turns overlap and reverse the newest leaf without skipping the first", async () => {
   const html = await readFile(join(__dirname, "../book/book-turn.html"), "utf8");
   const frames = [];
@@ -431,6 +477,79 @@ test("images, text and ink share the paper and arrow fades in their original ord
     if (sheet.endpaper) assert.equal(mask.artwork.style.maskImage, undefined);
     else assert.match(mask.artwork.style.maskImage, /radial-gradient.*transparent.*black/);
   }
+});
+
+test("dragging the editor bottom edge resizes one side and saves only on release", async () => {
+  const source = await readFile(join(__dirname, "../book/admin.js"), "utf8");
+  const handlers = {}, controls = {};
+  const stage = {
+    dataset: {}, editArea: {}, style: { setProperty() {} }, append() {},
+    getBoundingClientRect: () => ({ width: 325 }),
+    addEventListener(name, fn) { handlers[name] = fn; },
+    setPointerCapture(id) { this.captured = id; }
+  };
+  const handle = { focus() {}, setAttribute() {}, addEventListener(name, fn) { controls[name] = fn; } };
+  const view = { stage, outline: { style: {} }, marks: { addEventListener() {} } };
+  const content = { scrollable: true, height: 1800 };
+  let saves = 0;
+  const fixture = {
+    document: { createElement: () => handle }, BookData: { pageHeight: side => side.height },
+    contentFor: () => content, renderArtwork() {}, renderMarks() {}, save() { saves++; },
+    bindLasso() {}, gesture: null, bookmarkStroke: null, lassoGesture: null,
+    activatePage: () => true, clearLasso() {}, flushArtwork() {},
+    clamp: (n, min, max) => Math.min(max, Math.max(min, n))
+  };
+  runInNewContext(source.slice(source.indexOf("function displayHeight("), source.indexOf("function selectSpread(")), fixture);
+  fixture.bindPageStage(view);
+  fixture.displayHeight(view, 1800);
+  const event = { pointerId: 7, button: 0, clientY: 400, pageY: 800, preventDefault() {}, stopPropagation() {} };
+  controls.pointerdown(event);
+  assert.equal(stage.captured, 7);
+  handlers.pointermove({ pointerId: 8, clientY: 500, pageY: 800 });
+  assert.equal(view.height, 1800);
+  handlers.pointermove({ pointerId: 7, clientY: 500, pageY: 800 });
+  assert.equal(view.height, 2000);
+  assert.equal(content.height, 1800);
+  handlers.pointerup(event);
+  assert.equal(content.height, 2000);
+  controls.pointerdown(event);
+  handlers.pointermove({ pointerId: 7, clientY: -500, pageY: 800 });
+  assert.equal(view.height, 900);
+  handlers.pointercancel(event);
+  assert.equal(view.height, 2000);
+  assert.equal(saves, 1);
+});
+
+test("scrolling belongs only to the selected side and preserves sheet coordinates", async () => {
+  const element = () => ({
+    style: {}, append(child) { this.child = child; }, replaceChildren(child) { this.child = child; },
+    setAttribute() {}, querySelectorAll() { return []; }
+  });
+  const fixture = { window: {}, crypto: { randomUUID }, document: { createElement: element } };
+  runInNewContext(await readFile(join(__dirname, "../book/assets/book-data.js"), "utf8"), fixture);
+  const api = fixture.window.BookData;
+  const sheet = api.newSheet("Test");
+  sheet.front.scrollable = true;
+  assert.equal(api.pageHeight(sheet.front), 1800);
+  sheet.front.height = 2340;
+  assert.equal(api.pageHeight(sheet.back), 900);
+  const mask = element();
+  for (const side of ["front", "back"]) {
+    api.renderArtwork(mask, [], { sheet, side, content: sheet[side] });
+    assert.equal(mask.child.child?.className, side === "front" ? "page-scroll" : undefined);
+    if (side === "front") assert.equal(mask.child.child.child.style.height, "260%");
+  }
+  const source = await readFile(join(__dirname, "../book/admin.js"), "utf8");
+  fixture.BookData = api;
+  fixture.clamp = (n, min, max) => Math.min(max, Math.max(min, n));
+  for (const name of ["editRect", "surfacePoint"]) {
+    const start = source.indexOf("function " + name + "(");
+    runInNewContext(source.slice(start, source.indexOf("\n}", start) + 2), fixture);
+  }
+  const stage = { editArea: { limit: 2, getBoundingClientRect: () => ({ top: -450, left: 0, width: 650, height: 900 }) } };
+  const rect = fixture.editRect(stage);
+  assert.equal(fixture.surfacePoint(rect, { clientX: 325, clientY: 675 })[1], 1.25);
+  assert.equal(fixture.surfacePoint({ ...rect, limit: undefined }, { clientX: 325, clientY: 675 })[1], 1);
 });
 
 test("ink softens toward cutouts and the page boundary", async () => {

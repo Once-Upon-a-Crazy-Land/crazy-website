@@ -142,12 +142,17 @@
     return mark;
   }
 
+  // Page coordinates stay in units of one sheet even on a taller canvas.
+  function unitHeight(canvas) {
+    return canvas.pageUnitHeight ?? canvas.height;
+  }
+
   function drawPressureStroke(ink, canvas, stroke) {
     ink.beginPath();
     let previous;
     for (const [x, y, pressure = 0.5] of stroke.points) {
       const px = x * canvas.width;
-      const py = y * canvas.height;
+      const py = y * unitHeight(canvas);
       const radius = stroke.width * (0.35 + 1.3 * pressure) / 2;
 
       if (previous) {
@@ -176,8 +181,8 @@
   function traceSelection(context, canvas, polygon, closed = true) {
     context.beginPath();
     for (const [index, [x, y]] of polygon.entries()) {
-      if (index === 0) context.moveTo(x * canvas.width, y * canvas.height);
-      else context.lineTo(x * canvas.width, y * canvas.height);
+      if (index === 0) context.moveTo(x * canvas.width, y * unitHeight(canvas));
+      else context.lineTo(x * canvas.width, y * unitHeight(canvas));
     }
     if (closed) context.closePath();
   }
@@ -186,9 +191,9 @@
     let [left, top, right, bottom] = [canvas.width, canvas.height, 0, 0];
     for (const [x, y] of polygon) {
       left = Math.min(left, Math.floor(x * canvas.width));
-      top = Math.min(top, Math.floor(y * canvas.height));
+      top = Math.min(top, Math.floor(y * unitHeight(canvas)));
       right = Math.max(right, Math.ceil(x * canvas.width));
-      bottom = Math.max(bottom, Math.ceil(y * canvas.height));
+      bottom = Math.max(bottom, Math.ceil(y * unitHeight(canvas)));
     }
     const cut = document.createElement('canvas');
     cut.width = right - left;
@@ -206,7 +211,7 @@
     traceSelection(ink, canvas, polygon);
     ink.fill('evenodd');
     ink.globalCompositeOperation = 'source-over';
-    ink.drawImage(cut, left + offset[0] * canvas.width, top + offset[1] * canvas.height);
+    ink.drawImage(cut, left + offset[0] * canvas.width, top + offset[1] * unitHeight(canvas));
     ink.restore();
   }
 
@@ -234,15 +239,15 @@
       if (stroke.points.length === 1) {
         const [x, y] = stroke.points[0];
         ink.beginPath();
-        ink.arc(x * canvas.width, y * canvas.height, stroke.width / 2, 0, Math.PI * 2);
+        ink.arc(x * canvas.width, y * unitHeight(canvas), stroke.width / 2, 0, Math.PI * 2);
         ink.fill();
         continue;
       }
 
       ink.beginPath();
       stroke.points.forEach(([x, y], index) => {
-        if (index === 0) ink.moveTo(x * canvas.width, y * canvas.height);
-        else ink.lineTo(x * canvas.width, y * canvas.height);
+        if (index === 0) ink.moveTo(x * canvas.width, y * unitHeight(canvas));
+        else ink.lineTo(x * canvas.width, y * unitHeight(canvas));
       });
       ink.stroke();
     }
@@ -451,7 +456,13 @@
     }));
   }
 
-  function renderArtwork(mask, layers, { sheet, side }) {
+  function pageHeight(content) {
+    if (content?.scrollable !== true) return 900;
+    const height = content.height;
+    return Number.isFinite(height) ? Math.min(3600, Math.max(900, Math.round(height))) : 1800;
+  }
+
+  function renderArtwork(mask, layers, { sheet, side, content }, expanded = false) {
     const design = paper[sheet.design] || paper.original;
     const right = sheet.endpaper ? sheet.endpaper === 'last' : side === 'front';
     const flip = `scale(${right ? -1 : 1}, ${sheet.paperFlipped ? -1 : 1})`;
@@ -469,7 +480,36 @@
       const center = right ? `calc(100% - ${x})` : x;
       artwork.style.maskImage = `radial-gradient(circle at ${center} ${y}, transparent var(--arrow-clear, 30px), black var(--arrow-fade, 52px))`;
     }
-    artwork.append(...layers);
+    const height = pageHeight(content);
+    if (expanded && content?.scrollable === true) {
+      mask.style.maskSize = '100% 100%';
+      const area = document.createElement('div');
+      area.className = 'page-artwork edit-area';
+      area.style.cssText = 'height:calc(900 / 650 * 100cqw);overflow:visible';
+      area.append(...layers);
+      for (const ink of area.querySelectorAll('.paper-ink')) ink.style.height = height / 9 + '%';
+      artwork.append(area);
+    } else if (content?.scrollable === true) {
+      const viewport = document.createElement('div');
+      viewport.className = 'page-scroll';
+      viewport.style.cssText = 'position:absolute;inset:0;overflow:hidden auto;pointer-events:auto;scrollbar-width:thin;overscroll-behavior:contain';
+      viewport.tabIndex = 0;
+      viewport.setAttribute('aria-label', 'Scrollable page');
+      const area = document.createElement('div');
+      area.className = 'page-artwork';
+      area.style.cssText = 'position:relative;overflow:visible';
+      area.style.height = 90000 / height + '%';
+      const track = document.createElement('div');
+      track.style.overflow = 'clip';
+      track.style.height = height / 9 + '%';
+      area.append(...layers);
+      for (const ink of area.querySelectorAll('.paper-ink')) ink.style.height = height / 9 + '%';
+      track.append(area);
+      viewport.append(track);
+      artwork.append(viewport);
+    } else {
+      artwork.append(...layers);
+    }
     mask.replaceChildren(artwork);
   }
 
@@ -563,6 +603,6 @@
   }
 
   window.BookData = { publishedKey, draftKey, paper, arrowArt, newBook, newSheet, faces, endpaperFaces, fetchBook, saveBook, drawInk, textMark, bookmarkMark, bookmarkColor, bookmarkProtrusion, bookmarkSymbolLayout, drawBookmarkSymbol, traceSelection,
-    rightFaceIndex, openSpread, facingLayers, spineDepth, drawPaperArt, prepareArtworkMasks, renderArtwork, bookBackdrop, setEndpaperBacking, bookmarkInset, bookmarkSlots,
+    rightFaceIndex, openSpread, facingLayers, spineDepth, drawPaperArt, prepareArtworkMasks, pageHeight, renderArtwork, bookBackdrop, setEndpaperBacking, bookmarkInset, bookmarkSlots,
     bookmarkPlacement, placeBookmark, layers, layerStrokes, storeImage, prepareImages, placeImage, imageMark };
 })();
