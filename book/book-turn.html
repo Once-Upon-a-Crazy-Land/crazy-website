@@ -93,8 +93,8 @@
     }
 
     .sheet-strip .page-left { transform: scaleX(-1); }
-    /* Avoid running the grain filter on a tall image for every moving strip. */
-    .turn-crop .paper-image > img { filter: none; }
+    /* Reserve the same artwork width before, during and after a turn. */
+    .page-scroll { scrollbar-gutter: stable; }
 
     .book-cover {
       transform: translate(calc(-50% + clamp(3px, 0.5vw, 8px)), calc(-50% + clamp(3px, 0.4vw, 6px))) scaleY(0.94);
@@ -196,6 +196,7 @@
     const facingText = new WeakMap();
     const layerFaces = new WeakMap();
     const preparedLandings = new WeakMap();
+    const scrollPositions = new WeakMap();
     const savedBook = await BookData.fetchBook().catch(() => null);
     if (!savedBook) {
       status.classList.remove('sr-only');
@@ -363,6 +364,9 @@
     function arrangeStack(page, top, step, count, endpaper = null) {
       const stack = page.querySelector('.page-content');
       const mounted = new Map(Array.from(stack.children, layer => [layerFaces.get(layer), layer]));
+      for (const [face, layer] of mounted) {
+        if (!layer.hidden && face.content.scrollable) rememberScroll(face, layer.querySelector('.page-scroll'));
+      }
       const layers = [];
       if (endpaper) {
         const layer = mounted.get(endpaper) || createPaperLayer(endpaper);
@@ -381,6 +385,10 @@
       }
 
       stack.replaceChildren(...layers);
+      for (const layer of layers) {
+        const face = layerFaces.get(layer);
+        if (!layer.hidden && scrollPositions.has(face)) restoreScroll(face, layer.querySelector('.page-scroll'));
+      }
     }
 
     function loadBookmarks() {
@@ -515,28 +523,29 @@
       };
     }
 
-    function freezeScroll(layer, viewport) {
-      // Cloning a scroller resets its offset and creates a separate scroll surface
-      // per strip. Keep only the artwork, clipped by the existing paper mask.
-      const copy = layer.querySelector('.page-scroll');
-      const area = copy.querySelector('.page-artwork');
-      const height = viewport.clientHeight;
-      const offset = height ? viewport.scrollTop / height : 0;
-      area.className = 'page-artwork turn-crop';
-      area.style.cssText = 'position:absolute;overflow:visible;height:100%';
-      area.style.top = -offset * 100 + '%';
-      if (viewport.offsetWidth) area.style.width = viewport.clientWidth / viewport.offsetWidth * 100 + '%';
-      copy.replaceWith(area);
+    function rememberScroll(face, viewport) {
+      const height = viewport.getBoundingClientRect().height;
+      if (height) scrollPositions.set(face, viewport.scrollTop / height);
+    }
+
+    function restoreScroll(face, viewport) {
+      viewport.scrollTop = scrollPositions.get(face) * viewport.getBoundingClientRect().height;
+    }
+
+    function freezeScroll(face, copy) {
+      // cloneNode loses scrollTop. Offset the existing track without changing
+      // the layer geometry, grain or mask when the sheet lifts.
+      copy.style.overflow = 'hidden';
+      copy.style.pointerEvents = 'none';
+      copy.firstElementChild.style.position = 'relative';
+      copy.firstElementChild.style.top = -100 * (scrollPositions.get(face) ?? 0) + '%';
     }
 
     function copyFace(page, source) {
       const face = page.cloneNode(false);
       const pageContent = page.querySelector('.page-content').cloneNode(false);
       const layer = createPaperLayer(source);
-      if (source.content.scrollable === true) {
-        const mounted = Array.from(page.querySelectorAll('.paper-layer')).find(item => layerFaces.get(item) === source);
-        freezeScroll(layer, (mounted ?? layer).querySelector('.page-scroll'));
-      }
+      if (source.content.scrollable === true) freezeScroll(source, layer.querySelector('.page-scroll'));
       pageContent.append(layer);
       face.append(pageContent);
       return face;
@@ -651,6 +660,8 @@
       preparedLandings.set(landingFace, landingLayer);
       const landingImages = Array.from(landingLayer.querySelectorAll('img'));
       const firstFace = faceAt(firstIndex);
+      const layer = Array.from(front.querySelectorAll('.paper-layer')).find(layer => layerFaces.get(layer) === firstFace);
+      if (layer && firstFace.content.scrollable) rememberScroll(firstFace, layer.querySelector('.page-scroll'));
       const secondIndex = firstIndex + (firstFace.side === 'front' ? 1 : -1);
       const slices = buildSheet(front, back, firstFace, faceAt(secondIndex));
       const movingBookmarks = bookmarks.filter(mark => mark.index === firstIndex || mark.index === secondIndex);
@@ -667,7 +678,6 @@
       element.append(paper, restingTabs);
 
       liftedFaces.add(firstFace);
-      const layer = Array.from(front.querySelectorAll('.paper-layer')).find(layer => layerFaces.get(layer) === firstFace);
       if (layer) layer.hidden = true;
 
       sheet.append(element);
